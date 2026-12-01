@@ -69,6 +69,43 @@ class _DiaryState extends State<Diary> {
     for (final c in controllers.values) { c.dispose(); }
     return result;
   }
+  Future<void> backup() async {
+    final data = <String, dynamic>{};
+    for (final k in widget.prefs.getKeys()) {
+      if (k.startsWith('denik2_')) data[k] = widget.prefs.get(k);
+    }
+    await Clipboard.setData(ClipboardData(text: jsonEncode({'format':'denik2-v1','data':data})));
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Záloha zkopírována. Ulož ji bezpečně mimo aplikaci.')));
+  }
+  Future<void> restore() async {
+    final result = await editFields('Obnovit zálohu – přepíše odpovídající záznamy', {'backup':''}, {'backup':'Vlož text zálohy'}, {});
+    if (result == null || !mounted) return;
+    try {
+      final decoded = jsonDecode(result['backup']!);
+      if (decoded is! Map || decoded['format'] != 'denik2-v1' || decoded['data'] is! Map) throw FormatException();
+      final data = Map<String, dynamic>.from(decoded['data']);
+      for (final e in data.entries) {
+        if (!e.key.startsWith('denik2_') || (e.value is! String && e.value is! bool)) throw FormatException();
+        if (e.key == 'denik2_diary' || e.key.startsWith('denik2_finance_')) {
+          if (e.value is! String || jsonDecode(e.value) is! Map) throw FormatException();
+        }
+      }
+      final confirm = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(title: const Text('Opravdu obnovit zálohu?'), content: const Text('Odpovídající údaje budou přepsány.'), actions: [TextButton(onPressed: () => Navigator.pop(ctx,false), child: const Text('Zrušit')), FilledButton(onPressed: () => Navigator.pop(ctx,true), child: const Text('Obnovit'))]));
+      if (confirm != true || !mounted) return;
+      for (final e in data.entries) {
+        if (e.value is bool) { await widget.prefs.setBool(e.key,e.value as bool); }
+        else { await widget.prefs.setString(e.key,e.value as String); }
+      }
+      if (!mounted) return;
+      setState(() {
+        records = Map<String,dynamic>.from(jsonDecode(widget.prefs.getString('denik2_diary') ?? '{}'));
+        autoHours = widget.prefs.getBool('denik2_autoHours') ?? true;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Záloha obnovena.')));
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Neplatná záloha nebo chyba při obnově.')));
+    }
+  }
   Future<void> finances() async {
     final f = finance;
     final key = financeKey;
@@ -613,6 +650,7 @@ class _DiaryState extends State<Diary> {
           ),
         ),
         actions: [
+          PopupMenuButton<String>(onSelected: (v) { if (v == 'backup') { backup(); } else { restore(); } }, itemBuilder: (_) => const [PopupMenuItem(value:'backup',child:Text('Kopírovat zálohu')),PopupMenuItem(value:'restore',child:Text('Obnovit zálohu'))]),
           IconButton(tooltip: 'Finance', onPressed: finances, icon: const Icon(Icons.payments)),
           IconButton(
             tooltip: 'Kopírovat měsíc',
