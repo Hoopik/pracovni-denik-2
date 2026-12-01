@@ -36,6 +36,12 @@ jobs:
           cp /tmp/diary-pubspec.yaml pubspec.yaml
           cp /tmp/diary-main.dart lib/main.dart
           flutter pub get
+      - name: Generate cat icons
+        run: |
+          python3 -m pip install --user --break-system-packages Pillow || python3 -m pip install Pillow
+          python3 scripts/prepare_icons.py
+      - name: Analyze Flutter
+        run: |
           flutter analyze --no-fatal-infos --no-fatal-warnings lib
       - name: Build Android
         if: matrix.platform == 'android'

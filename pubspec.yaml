@@ -12,3 +12,6 @@ dependencies:
   printing: ^5.14.2
 flutter:
   uses-material-design: true
+  assets:
+    - ahoklollmao-cat-jam.gif
+

@@ -570,6 +570,8 @@ class _DiaryState extends State<Diary> {
           final result=await editFields('Fakturační údaje',{'supplier':widget.prefs.getString('denik2_supplier')??'','customer':widget.prefs.getString('denik2_customer')??'','iban':widget.prefs.getString('denik2_iban')??''},{'supplier':'Dodavatel – jméno, adresa, IČO','customer':'Odběratel','iban':'IBAN'},{});
           if(result!=null){for(final e in result.entries){await widget.prefs.setString('denik2_${e.key}',e.value);}}
         }),
+        const Divider(),
+        ExpansionTile(title:const Text('Kočičí koutek :D'),leading:const Icon(Icons.pets),children:[Padding(padding:const EdgeInsets.all(12),child:ClipRRect(borderRadius:BorderRadius.circular(12),child:Image.asset('ahoklollmao-cat-jam.gif',width:112,height:112,fit:BoxFit.contain,semanticLabel:'Tančící kočka')))]),
         ListTile(title:const Text('Kopírovat zálohu'),leading:const Icon(Icons.download),onTap:backup),
         ListTile(title:const Text('Obnovit zálohu'),leading:const Icon(Icons.upload),onTap:() {Navigator.pop(ctx);restore();}),
       ]))),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Hotovo'))]);
