@@ -43,6 +43,10 @@ jobs:
       - name: Build web
         if: matrix.platform == 'web'
         run: flutter build web --release --base-href /pracovni-denik-2/
+      - name: Generate scoped offline cache
+        if: matrix.platform == 'web'
+        run: |
+          python3 scripts/prepare_web.py
       - uses: actions/upload-pages-artifact@v3
         if: matrix.platform == 'web'
         with:
