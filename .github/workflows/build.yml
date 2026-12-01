@@ -28,6 +28,12 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Bundle offline PDF fonts
+        run: |
+          mkdir -p assets/fonts
+          curl -fL --retry 3 https://raw.githubusercontent.com/notofonts/noto-fonts/main/hinted/ttf/NotoSans/NotoSans-Regular.ttf -o assets/fonts/NotoSans-Regular.ttf
+          curl -fL --retry 3 https://raw.githubusercontent.com/notofonts/noto-fonts/main/hinted/ttf/NotoSans/NotoSans-Bold.ttf -o assets/fonts/NotoSans-Bold.ttf
+          curl -fL --retry 3 https://raw.githubusercontent.com/notofonts/noto-fonts/main/LICENSE -o assets/fonts/OFL.txt
       - name: Generate platform scaffolding
         run: |
           cp pubspec.yaml /tmp/diary-pubspec.yaml
@@ -48,7 +54,7 @@ jobs:
         run: flutter build apk --release
       - name: Build web
         if: matrix.platform == 'web'
-        run: flutter build web --release --base-href /pracovni-denik-2/
+        run: flutter build web --release --no-web-resources-cdn --base-href /pracovni-denik-2/
       - name: Generate scoped offline cache
         if: matrix.platform == 'web'
         run: |

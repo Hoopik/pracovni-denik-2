@@ -2,6 +2,8 @@ import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 
 import 'dart:convert';
+import 'dart:math' as math;
+import 'package:file_picker/file_picker.dart';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/cupertino.dart';
@@ -119,16 +121,34 @@ class _DiaryState extends State<Diary> {
     for (final c in controllers.values) { c.dispose(); }
     return result;
   }
-  Future<void> backup() async {
+  String backupJson() {
     final data = <String, dynamic>{};
     for (final k in widget.prefs.getKeys()) {
       if (k.startsWith('denik2_')) data[k] = widget.prefs.get(k);
     }
-    await Clipboard.setData(ClipboardData(text: jsonEncode({'format':'denik2-v1','data':data})));
+    return jsonEncode({'format':'denik2-v1','data':data});
+  }
+  Future<void> backupFile() async {
+    try {
+      final date=DateTime.now().toIso8601String().substring(0,10);
+      await FilePicker.platform.saveFile(dialogTitle:'Uložit zálohu',fileName:'pracovni-denik-$date.json',type:FileType.custom,allowedExtensions:['json'],bytes:Uint8List.fromList(utf8.encode(backupJson())));
+    } catch (_) {if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Soubor se nepodařilo uložit. Použij kopírování zálohy.')));}
+  }
+  Future<void> restoreFile() async {
+    try{
+      final picked=await FilePicker.platform.pickFiles(type:FileType.custom,allowedExtensions:['json'],withData:true);
+      if(picked==null||!mounted)return;
+      final bytes=picked.files.single.bytes;
+      if(bytes==null)throw FormatException();
+      await restore(backupText:utf8.decode(bytes));
+    }catch(_){if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Soubor zálohy nelze načíst.')));}
+  }
+  Future<void> backup() async {
+    await Clipboard.setData(ClipboardData(text:backupJson()));
     if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Záloha zkopírována. Ulož ji bezpečně mimo aplikaci.')));
   }
-  Future<void> restore() async {
-    final result = await editFields('Obnovit zálohu – přepíše odpovídající záznamy', {'backup':''}, {'backup':'Vlož text zálohy'}, {});
+  Future<void> restore({String? backupText}) async {
+    final result = backupText!=null?{'backup':backupText}:await editFields('Obnovit zálohu – přepíše odpovídající záznamy', {'backup':''}, {'backup':'Vlož text zálohy'}, {});
     if (result == null || !mounted) return;
     try {
       final decoded = jsonDecode(result['backup']!);
@@ -210,7 +230,7 @@ class _DiaryState extends State<Diary> {
     for(final key in bankFields){await widget.prefs.setString('denik2_$key',result[key]??'');}
   }
   Future<void> invoiceSettings() async {
-    final result=await showDialog<Map<String,String>>(context:context,builder:(_)=>InvoiceEditor(initial:invoiceDefaults(),settingsOnly:true));
+    final result=await showDialog<Map<String,String>>(context:context,builder:(_)=>InvoiceEditor(initial:invoiceDefaults(),settingsOnly:true,prefs:widget.prefs));
     if(result!=null)await saveInvoiceDefaults(result);
   }
   String? accountToIban(String raw){
@@ -245,7 +265,7 @@ class _DiaryState extends State<Diary> {
     final now=DateTime.now();
     final number=nextInvoiceNumber();
     final initial=<String,String>{...invoiceDefaults(template:template),'number':number,'vs':number.replaceAll(RegExp(r'[^0-9]'),''),'issued':now.toIso8601String().substring(0,10),'due':now.add(const Duration(days:14)).toIso8601String().substring(0,10),'description':'Práce a cestovné – ${month.month}/${month.year}','amount':earnings.toStringAsFixed(2)};
-    final result=await showDialog<Map<String,String>>(context:context,builder:(_)=>InvoiceEditor(initial:initial));
+    final result=await showDialog<Map<String,String>>(context:context,builder:(_)=>InvoiceEditor(initial:initial,prefs:widget.prefs));
     if(result==null||!mounted)return;
     final amount=parse(result['amount']!);
     var iban=result['iban']!.replaceAll(RegExp(r'\s+'),'').toUpperCase();
@@ -283,8 +303,8 @@ class _DiaryState extends State<Diary> {
     return remainder == 1;
   }
   Future<Uint8List> invoicePdf(Map<String,dynamic> item) async {
-    final font = await PdfGoogleFonts.notoSansRegular();
-    final bold = await PdfGoogleFonts.notoSansBold();
+    final font = pw.Font.ttf(await rootBundle.load('assets/fonts/NotoSans-Regular.ttf'));
+    final bold = pw.Font.ttf(await rootBundle.load('assets/fonts/NotoSans-Bold.ttf'));
     final doc = pw.Document();
     final iban = item['iban'].toString();
     final vs = (item['vs'] ?? item['number'].toString().replaceAll(RegExp(r'[^0-9]'),'')).toString();
@@ -648,6 +668,8 @@ class _DiaryState extends State<Diary> {
         const Divider(),const Text('Fakturace a data',style:TextStyle(fontWeight:FontWeight.bold)),
         ListTile(title:const Text('Fakturační údaje'),leading:const Icon(Icons.receipt_long),onTap:invoiceSettings),
         const Divider(),
+        ListTile(title:const Text('Uložit zálohu do souboru'),leading:const Icon(Icons.save_alt),onTap:backupFile),
+        ListTile(title:const Text('Obnovit ze souboru'),leading:const Icon(Icons.folder_open),onTap:(){Navigator.pop(ctx);restoreFile();}),
         ListTile(title:const Text('Kopírovat zálohu'),leading:const Icon(Icons.download),onTap:backup),
         ListTile(title:const Text('Obnovit zálohu'),leading:const Icon(Icons.upload),onTap:() {Navigator.pop(ctx);restore();}),
       ]))),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Hotovo'))]);
@@ -1640,19 +1662,25 @@ class _MonthNotesState extends State<MonthNotes>{
 class InvoiceEditor extends StatefulWidget {
   final Map<String,String> initial;
   final bool settingsOnly;
-  const InvoiceEditor({super.key,required this.initial,this.settingsOnly=false});
+  final SharedPreferences prefs;
+  const InvoiceEditor({super.key,required this.initial,required this.prefs,this.settingsOnly=false});
   @override State<InvoiceEditor> createState()=>_InvoiceEditorState();
 }
 class _InvoiceEditorState extends State<InvoiceEditor>{
   late final Map<String,TextEditingController> fields={for(final e in widget.initial.entries)e.key:TextEditingController(text:e.value)};
   bool autoVs=true;
+  bool catVisible=true;
+  int catReset=0;
   @override void dispose(){for(final c in fields.values){c.dispose();}super.dispose();}
   Widget input(String key,String label,{String? hint,TextInputType? type,int lines=1,ValueChanged<String>? change})=>Padding(padding:const EdgeInsets.only(bottom:10),child:TextField(controller:fields[key],keyboardType:type,maxLines:lines,onChanged:change,decoration:InputDecoration(labelText:label,hintText:hint,border:const OutlineInputBorder())));
   Widget section(String title,List<Widget> children)=>Card(child:Padding(padding:const EdgeInsets.all(14),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[Text(title,style:Theme.of(context).textTheme.titleMedium),const SizedBox(height:12),...children])));
   List<Widget> party(String p)=>[input('${p}Name','Jméno / název firmy'),input('${p}Street','Ulice a číslo popisné'),input('${p}City','Město'),input('${p}Zip','PSČ'),input('${p}Country','Stát'),input('${p}Ico','IČO'),input('${p}Dic','DIČ (nepovinné)'),input('${p}Email','E-mail (nepovinné)',type:TextInputType.emailAddress)];
   @override Widget build(BuildContext context)=>Dialog.fullscreen(child:Scaffold(
-    appBar:AppBar(title:Text(widget.settingsOnly?'Fakturační údaje':'Nová faktura'),leading:IconButton(icon:const Icon(Icons.close),onPressed:()=>Navigator.pop(context)),actions:[Padding(padding:const EdgeInsets.only(right:12,top:4,bottom:4),child:ClipRRect(borderRadius:BorderRadius.circular(8),child:Image.asset('ahoklollmao-cat-jam.gif',width:48,height:48,fit:BoxFit.contain,semanticLabel:'Tančící kočka')))]),
-    body:SafeArea(child:Center(child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:800),child:ListView(padding:const EdgeInsets.all(12),children:[
+    appBar:AppBar(title:Text(widget.settingsOnly?'Fakturační údaje':'Nová faktura'),leading:IconButton(icon:const Icon(Icons.close),onPressed:()=>Navigator.pop(context)),actions:[
+      IconButton(tooltip:catVisible?'Skrýt kočičáka':'Zobrazit kočičáka',icon:Icon(catVisible?Icons.pets:Icons.visibility_off),onPressed:()=>setState(()=>catVisible=!catVisible)),
+      IconButton(tooltip:'Obnovit polohu a velikost kočičáka',icon:const Icon(Icons.restart_alt),onPressed:(){widget.prefs.remove('denik2_catLayout');setState((){catVisible=true;catReset++;});}),
+    ]),
+    body:SafeArea(child:Stack(children:[Center(child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:800),child:ListView(padding:const EdgeInsets.all(12),children:[
       if(!widget.settingsOnly)section('Údaje faktury',[
         input('number','Číslo faktury',hint:'10/2026',change:(v){if(autoVs)fields['vs']!.text=v.replaceAll(RegExp(r'[^0-9]'),'');}),
         input('issued','Datum vystavení',hint:'RRRR-MM-DD',type:TextInputType.datetime),
@@ -1673,5 +1701,60 @@ class _InvoiceEditorState extends State<InvoiceEditor>{
       if(!widget.settingsOnly)section('Fakturovaná služba',[input('description','Popis služby',lines:3),input('amount','Celkem k úhradě (Kč)',type:const TextInputType.numberWithOptions(decimal:true))]),
       FilledButton.icon(onPressed:()=>Navigator.pop(context,{for(final e in fields.entries)e.key:e.value.text.trim()}),icon:const Icon(Icons.save),label:Text(widget.settingsOnly?'Uložit údaje':'Uložit fakturu a vytvořit PDF')),
       const SizedBox(height:20),
-    ]))))));
+    ]))),if(catVisible)CatOverlay(key:ValueKey(catReset),prefs:widget.prefs)]))));
+}
+
+class CatOverlay extends StatefulWidget {
+  final SharedPreferences prefs;
+  const CatOverlay({super.key,required this.prefs});
+  @override State<CatOverlay> createState()=>_CatOverlayState();
+}
+class _CatOverlayState extends State<CatOverlay>{
+  double nx=1,ny=0,factor=1;
+  double startSize=1;
+  Offset startFocal=Offset.zero,startPos=Offset.zero;
+  @override void initState(){
+    super.initState();
+    try{
+      final m=jsonDecode(widget.prefs.getString('denik2_catLayout')??'{}') as Map;
+      nx=(m['x'] as num?)?.toDouble()??1;
+      ny=(m['y'] as num?)?.toDouble()??0;
+      factor=(m['scale'] as num?)?.toDouble()??1;
+    }catch(_){}
+  }
+  void persist()=>widget.prefs.setString('denik2_catLayout',jsonEncode({'x':nx,'y':ny,'scale':factor}));
+  @override Widget build(BuildContext context)=>LayoutBuilder(builder:(context,c){
+    final w=c.maxWidth,h=c.maxHeight;
+    final limit=math.max(1.0,math.min(w,h));
+    final base=w>=1100?math.min((w-820)/2-12,320.0):w>=700?160.0:100.0;
+    final minSize=math.min(64.0,limit);
+    final maxSize=math.min(limit,520.0);
+    final size=(base*factor).clamp(minSize,maxSize).toDouble();
+    final dx=math.max(0.0,w-size),dy=math.max(0.0,h-size);
+    final x=nx.clamp(0,1)*dx,y=ny.clamp(0,1)*dy;
+    void resize(double desired){
+      final next=desired.clamp(minSize,maxSize).toDouble();
+      setState(()=>factor=next/base);persist();
+    }
+    return Stack(children:[
+      Positioned(left:x.toDouble(),top:y.toDouble(),width:size,height:size,child:GestureDetector(
+        onDoubleTap:(){setState((){nx=1;ny=0;factor=1;});persist();},
+        onScaleStart:(d){startFocal=d.focalPoint;startPos=Offset(x.toDouble(),y.toDouble());startSize=size;},
+        onScaleUpdate:(d){
+          final next=(startSize*d.scale).clamp(minSize,maxSize).toDouble();
+          final pos=startPos+d.focalPoint-startFocal;
+          final mx=math.max(0.0,w-next),my=math.max(0.0,h-next);
+          setState((){factor=next/base;nx=mx==0?0: (pos.dx/mx).clamp(0,1).toDouble();ny=my==0?0:(pos.dy/my).clamp(0,1).toDouble();});
+        },
+        onScaleEnd:(_)=>persist(),
+        child:Stack(fit:StackFit.expand,children:[
+          ClipRRect(borderRadius:BorderRadius.circular(14),child:Image.asset('ahoklollmao-cat-jam.gif',fit:BoxFit.contain,semanticLabel:'Tančící kočka')),
+          Positioned(bottom:2,right:2,child:Material(color:Colors.black54,borderRadius:BorderRadius.circular(12),child:Row(mainAxisSize:MainAxisSize.min,children:[
+            IconButton(tooltip:'Zmenšit kočičáka',visualDensity:VisualDensity.compact,constraints:const BoxConstraints(minWidth:30,minHeight:30),padding:EdgeInsets.zero,iconSize:16,color:Colors.white,icon:const Icon(Icons.remove),onPressed:()=>resize(size/1.2)),
+            IconButton(tooltip:'Zvětšit kočičáka',visualDensity:VisualDensity.compact,constraints:const BoxConstraints(minWidth:30,minHeight:30),padding:EdgeInsets.zero,iconSize:16,color:Colors.white,icon:const Icon(Icons.add),onPressed:()=>resize(size*1.2)),
+          ]))),
+        ]),
+      )),
+    ]);
+  });
 }
