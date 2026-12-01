@@ -44,6 +44,44 @@ class _DiaryState extends State<Diary> {
 
   Map<String, dynamic> records = {};
   bool autoHours = true;
+  double sumField(String field) {
+    double sum = 0;
+    for (int d = 1; d <= days; d++) {
+      sum += parse((entry(d)[field] ?? '').toString()) ?? 0;
+    }
+    return sum;
+  }
+  String get financeKey => 'denik2_finance_${month.year}_${month.month}';
+  Map<String, dynamic> get finance => Map<String, dynamic>.from(jsonDecode(widget.prefs.getString(financeKey) ?? '{}'));
+  double get earnings => sumField('h') * (parse((finance['rate'] ?? '').toString()) ?? 0) + sumField('travel') * (parse((finance['travelRate'] ?? '').toString()) ?? 0) + sumField('bonus');
+  Future<Map<String, String>?> editFields(String title, Map<String, String> values, Map<String, String> labels, Set<String> numeric) async {
+    final controllers = {for (final k in values.keys) k: TextEditingController(text: values[k])};
+    final result = await showDialog<Map<String, String>>(context: context, builder: (ctx) => AlertDialog(
+      title: Text(title),
+      content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+        for (final k in values.keys) TextField(controller: controllers[k], keyboardType: numeric.contains(k) ? const TextInputType.numberWithOptions(decimal: true) : TextInputType.text, decoration: InputDecoration(labelText: labels[k])),
+      ])),
+      actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Zrušit')), FilledButton(onPressed: () {
+        if (numeric.any((k) => controllers[k]!.text.isNotEmpty && parse(controllers[k]!.text) == null)) return;
+        Navigator.pop(ctx, {for (final k in values.keys) k: controllers[k]!.text});
+      }, child: const Text('Uložit'))],
+    ));
+    for (final c in controllers.values) { c.dispose(); }
+    return result;
+  }
+  Future<void> finances() async {
+    final f = finance;
+    final key = financeKey;
+    final result = await editFields('Finance měsíce', {for (final k in ['rate','travelRate','note']) k: (f[k] ?? '').toString()}, {'rate':'Práce (Kč/h)','travelRate':'Cesta (Kč/h)','note':'Poznámka měsíce'}, {'rate','travelRate'});
+    if (result != null) { await widget.prefs.setString(key, jsonEncode(result)); if (mounted) setState(() {}); }
+  }
+  Future<void> extras(int d) async {
+    final e = entry(d);
+    final selected = prefix;
+    final result = await editFields('Cesta a bonus', {for (final k in ['travel','bonus']) k: (e[k] ?? '').toString()}, {'travel':'Cestovní hodiny','bonus':'Bonus (Kč)'}, {'travel','bonus'});
+    if (result != null && mounted && prefix == selected) { update(d, 'travel', result['travel']!); update(d, 'bonus', result['bonus']!); }
+  }
+
 
   static const months = [
     'Leden',
@@ -302,6 +340,10 @@ class _DiaryState extends State<Diary> {
 
     text.writeln();
     text.writeln('CELKEM: $total h');
+    text.writeln('Cesta: ${formatHours(sumField('travel'))} h');
+    text.writeln('Bonus: ${formatHours(sumField('bonus'))} Kč');
+    text.writeln('Odhad: ${earnings.toStringAsFixed(2)} Kč');
+    text.writeln(finance['note'] ?? '');
 
     await Clipboard.setData(
       ClipboardData(text: text.toString()),
@@ -571,6 +613,7 @@ class _DiaryState extends State<Diary> {
           ),
         ),
         actions: [
+          IconButton(tooltip: 'Finance', onPressed: finances, icon: const Icon(Icons.payments)),
           IconButton(
             tooltip: 'Kopírovat měsíc',
             onPressed: copyMonth,
@@ -664,6 +707,7 @@ class _DiaryState extends State<Diary> {
               ),
             ),
 
+            Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: Text('Cesta: ${formatHours(sumField('travel'))} h • Bonus: ${formatHours(sumField('bonus'))} Kč • Odhad: ${earnings.toStringAsFixed(2)} Kč')),
             // KOPIROVAT MESIC
 
             Padding(
@@ -965,6 +1009,7 @@ class _DiaryState extends State<Diary> {
 
                         const SizedBox(width: 6),
 
+                        IconButton(tooltip: 'Cesta a bonus', onPressed: () => extras(d), icon: const Icon(Icons.more_vert), constraints: const BoxConstraints(minWidth: 32, minHeight: 40), padding: EdgeInsets.zero),
                         // POZNAMKA
 
                         Expanded(
