@@ -43,6 +43,10 @@ jobs:
       - name: Build web
         if: matrix.platform == 'web'
         run: flutter build web --release --base-href /pracovni-denik-2/
+      - uses: actions/upload-pages-artifact@v3
+        if: matrix.platform == 'web'
+        with:
+          path: build/web
       - name: Build unsigned iOS
         if: matrix.platform == 'ios'
         run: |
@@ -65,3 +69,17 @@ jobs:
         with:
           name: PracovniDenik2-IPA-unsigned
           path: PracovniDenik2.ipa
+  deploy:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
