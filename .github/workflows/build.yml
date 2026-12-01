@@ -32,16 +32,17 @@ jobs:
         run: |
           cp pubspec.yaml /tmp/diary-pubspec.yaml
           cp lib/main.dart /tmp/diary-main.dart
-          flutter create --no-pub --org cz.hoopik --project-name pracovnidenik2 --platforms=${{ matrix.platform }} .
+          flutter create --no-pub --org cz.hoopik --project-name pracovni_denik_2 --platforms=${{ matrix.platform }} .
           cp /tmp/diary-pubspec.yaml pubspec.yaml
           cp /tmp/diary-main.dart lib/main.dart
           flutter pub get
+          flutter analyze --no-fatal-infos --no-fatal-warnings lib
       - name: Build Android
         if: matrix.platform == 'android'
         run: flutter build apk --release
       - name: Build web
         if: matrix.platform == 'web'
-        run: flutter build web --release --base-href /pracovni-denik-2/ --pwa-strategy=none
+        run: flutter build web --release --base-href /pracovni-denik-2/
       - name: Build unsigned iOS
         if: matrix.platform == 'ios'
         run: |
