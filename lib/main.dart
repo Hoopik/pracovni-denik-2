@@ -80,7 +80,27 @@ class _DiaryState extends State<Diary> {
     try { return {...defaults,...Map<String,dynamic>.from(jsonDecode(widget.prefs.getString(financeKey) ?? '{}'))}; }
     catch (_) { return defaults; }
   }
-  double get earnings => sumField('h') * (parse((finance['rate'] ?? '').toString()) ?? 0) + sumField('travel') * (parse((finance['travelRate'] ?? '').toString()) ?? 0) + sumField('bonus');
+  double travelWithinShift(int d) {
+    final e=entry(d);
+    final hours=parse((e['h']??'').toString())??0;
+    final travel=parse((e['travel']??'').toString())??0;
+    return travel>hours?hours:travel;
+  }
+  double get paidTravel {
+    double sum=0;
+    for(int d=1;d<=days;d++){sum+=travelWithinShift(d);}
+    return sum;
+  }
+  double get actualWork => sumField('h')-paidTravel;
+  bool get invalidTravel {
+    for(int d=1;d<=days;d++){
+      final e=entry(d);
+      final raw=(e['travel']??'').toString();
+      if(raw.isNotEmpty && (parse(raw)==null || (parse(raw)??0)> (parse((e['h']??'').toString())??0)))return true;
+    }
+    return false;
+  }
+  double get earnings => actualWork * (parse((finance['rate'] ?? '').toString()) ?? 0) + paidTravel * (parse((finance['travelRate'] ?? '').toString()) ?? 0) + sumField('bonus');
   Future<Map<String, String>?> editFields(String title, Map<String, String> values, Map<String, String> labels, Set<String> numeric) async {
     final controllers = {for (final k in values.keys) k: TextEditingController(text: values[k])};
     final result = await showDialog<Map<String, String>>(context: context, builder: (ctx) => AlertDialog(
@@ -216,6 +236,10 @@ class _DiaryState extends State<Diary> {
     ));
   }
   Future<void> invoice({Map<String,dynamic>? template}) async {
+    if(invalidTravel){
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Před vystavením faktury oprav cestovní hodiny přesahující délku směny.')));
+      return;
+    }
     final now=DateTime.now();
     final number=nextInvoiceNumber();
     final initial=<String,String>{...invoiceDefaults(template:template),'number':number,'vs':number.replaceAll(RegExp(r'[^0-9]'),''),'issued':now.toIso8601String().substring(0,10),'due':now.add(const Duration(days:14)).toIso8601String().substring(0,10),'description':'Práce a cestovné – ${month.month}/${month.year}','amount':earnings.toStringAsFixed(2)};
@@ -290,6 +314,12 @@ class _DiaryState extends State<Diary> {
     final key = financeKey;
     final result = await editFields('Finance měsíce', {for (final k in ['rate','travelRate','note']) k: (f[k] ?? '').toString()}, {'rate':'Práce (Kč/h)','travelRate':'Cesta (Kč/h)','note':'Poznámka měsíce'}, {'rate','travelRate'});
     if (result != null) { await widget.prefs.setString(key, jsonEncode(result)); if (mounted) setState(() {}); }
+  }
+  Future<void> editBonus(int d) async {
+    final e=entry(d);
+    final selected=prefix;
+    final result=await editFields('Bonus',{'bonus':(e['bonus']??'').toString()},{'bonus':'Bonus (Kč)'},{'bonus'});
+    if(result!=null&&mounted&&prefix==selected)update(d,'bonus',result['bonus']!);
   }
   Future<void> extras(int d) async {
     final e = entry(d);
@@ -557,7 +587,9 @@ class _DiaryState extends State<Diary> {
 
     text.writeln();
     text.writeln('CELKEM: $total h');
-    text.writeln('Cesta: ${formatHours(sumField('travel'))} h');
+    text.writeln('Práce bez cesty: ${formatHours(actualWork)} h');
+    text.writeln('Cesta v rámci směny: ${formatHours(paidTravel)} h');
+    if(invalidTravel)text.writeln('POZOR: některé cestovní hodiny překračují délku směny.');
     text.writeln('Bonus: ${formatHours(sumField('bonus'))} Kč');
     text.writeln('Odhad: ${earnings.toStringAsFixed(2)} Kč');
     text.writeln(finance['note'] ?? '');
@@ -897,7 +929,7 @@ class _DiaryState extends State<Diary> {
               ),
             ),
 
-            if (showEarnings || showTravel || showBonus) Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: Text([if(showTravel) 'Cesta: ${formatHours(sumField('travel'))} h',if(showBonus) 'Bonus: ${formatHours(sumField('bonus'))} Kč',if(showEarnings) 'Odhad: ${earnings.toStringAsFixed(2)} Kč'].join(' • '))),
+            if (showEarnings || showTravel || showBonus) Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: Text([if(showTravel) 'Práce: ${formatHours(actualWork)} h • Cesta: ${formatHours(paidTravel)} h',if(showBonus) 'Bonus: ${formatHours(sumField('bonus'))} Kč',if(showEarnings) 'Odhad: ${earnings.toStringAsFixed(2)} Kč'].join(' • '))),
             // KOPIROVAT MESIC
 
             Padding(
@@ -948,9 +980,10 @@ class _DiaryState extends State<Diary> {
               ),
             ),
 
+            if(invalidTravel) Padding(padding:const EdgeInsets.symmetric(horizontal:12,vertical:4),child:Text('Pozor: cesta nesmí být delší než směna. Výdělek je zatím pouze orientační.',style:TextStyle(color:colors.error,fontSize:12))),
             // HLAVICKA TABULKY
 
-            const Padding(
+            Padding(
               padding: EdgeInsets.fromLTRB(
                 8, 6, 8, 6,
               ),
@@ -993,6 +1026,10 @@ class _DiaryState extends State<Diary> {
 
                   SizedBox(width: 6),
 
+                  if(showTravel)...[
+                    const SizedBox(width:50,child:Text('Cesta',style:TextStyle(fontSize:12,fontWeight:FontWeight.bold))),
+                    const SizedBox(width:6),
+                  ],
                   Expanded(
                     child: Text(
                       'Kde / co',
@@ -1199,7 +1236,23 @@ class _DiaryState extends State<Diary> {
 
                         const SizedBox(width: 6),
 
-                        if(showTravel || showBonus) IconButton(tooltip: 'Cesta a bonus', onPressed: () => extras(d), icon: const Icon(Icons.more_vert), constraints: const BoxConstraints(minWidth: 32, minHeight: 40), padding: EdgeInsets.zero),
+                        if(showTravel)...[
+                          SizedBox(width:50,child:TextFormField(
+                            key:ValueKey('${keyFor(d)}-travel'),
+                            initialValue:(e['travel']??'').toString(),
+                            keyboardType:const TextInputType.numberWithOptions(decimal:true),
+                            inputFormatters:[FilteringTextInputFormatter.allow(RegExp(r'[0-9,.]'))],
+                            textAlign:TextAlign.center,
+                            style:const TextStyle(fontSize:13),
+                            decoration:fieldDecoration('0').copyWith(
+                              errorText:((e['travel']??'').toString().isNotEmpty && (parse((e['travel']??'').toString())==null || (parse((e['travel']??'').toString())??0)>(parse(h)??0)))?'Max. $h':null,
+                              errorStyle:const TextStyle(fontSize:9),
+                            ),
+                            onChanged:(v)=>update(d,'travel',v),
+                          )),
+                          const SizedBox(width:6),
+                        ],
+                        if(showBonus) IconButton(tooltip:'Bonus',onPressed:()=>editBonus(d),icon:const Icon(Icons.more_vert),constraints:const BoxConstraints(minWidth:24,minHeight:40),padding:EdgeInsets.zero),
                         // POZNAMKA
 
                         Expanded(
