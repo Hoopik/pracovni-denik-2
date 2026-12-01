@@ -47,6 +47,23 @@ class _DiaryState extends State<Diary> {
 
   Map<String, dynamic> records = {};
   bool autoHours = true;
+  bool get jointTime => widget.prefs.getBool('denik2_jointTime') ?? true;
+  bool get exactMinutes => widget.prefs.getBool('denik2_exactMinutes') ?? false;
+  bool get offerNow => widget.prefs.getBool('denik2_offerNow') ?? true;
+  bool get showTravel => widget.prefs.getBool('denik2_showTravel') ?? true;
+  bool get showBonus => widget.prefs.getBool('denik2_showBonus') ?? true;
+  bool get showEarnings => widget.prefs.getBool('denik2_showEarnings') ?? true;
+  double get defaultRate => parse(widget.prefs.getString('denik2_defaultRate') ?? '200') ?? 200;
+  double get travelPercent => parse(widget.prefs.getString('denik2_travelPercent') ?? '50') ?? 50;
+  Future<void> preference(String key,bool value) async {
+    await widget.prefs.setBool('denik2_$key',value);
+    if (mounted) setState(() {});
+  }
+  Future<void> freezeMonthRate() async {
+    if (widget.prefs.containsKey(financeKey)) return;
+    await widget.prefs.setString(financeKey,jsonEncode({'rate':formatHours(defaultRate),'travelRate':formatHours(defaultRate*travelPercent/100),'note':''}));
+  }
+
   double sumField(String field) {
     double sum = 0;
     for (int d = 1; d <= days; d++) {
@@ -55,7 +72,11 @@ class _DiaryState extends State<Diary> {
     return sum;
   }
   String get financeKey => 'denik2_finance_${month.year}_${month.month}';
-  Map<String, dynamic> get finance => Map<String, dynamic>.from(jsonDecode(widget.prefs.getString(financeKey) ?? '{}'));
+  Map<String, dynamic> get finance {
+    final defaults = <String,dynamic>{'rate':formatHours(defaultRate),'travelRate':formatHours(defaultRate*travelPercent/100),'note':''};
+    try { return {...defaults,...Map<String,dynamic>.from(jsonDecode(widget.prefs.getString(financeKey) ?? '{}'))}; }
+    catch (_) { return defaults; }
+  }
   double get earnings => sumField('h') * (parse((finance['rate'] ?? '').toString()) ?? 0) + sumField('travel') * (parse((finance['travelRate'] ?? '').toString()) ?? 0) + sumField('bonus');
   Future<Map<String, String>?> editFields(String title, Map<String, String> values, Map<String, String> labels, Set<String> numeric) async {
     final controllers = {for (final k in values.keys) k: TextEditingController(text: values[k])};
@@ -89,7 +110,7 @@ class _DiaryState extends State<Diary> {
       if (decoded is! Map || decoded['format'] != 'denik2-v1' || decoded['data'] is! Map) throw FormatException();
       final data = Map<String, dynamic>.from(decoded['data']);
       for (final e in data.entries) {
-        if (e.key == 'denik2_autoHours' ? e.value is! bool : e.value is! String) throw FormatException();
+        if (const {'denik2_autoHours','denik2_jointTime','denik2_exactMinutes','denik2_offerNow','denik2_showTravel','denik2_showBonus','denik2_showEarnings'}.contains(e.key) ? e.value is! bool : e.value is! String) throw FormatException();
         if (e.key == 'denik2_diary') {
           final map = jsonDecode(e.value as String);
           if (map is! Map || map.values.any((v) => v is! Map)) throw FormatException();
@@ -347,6 +368,7 @@ class _DiaryState extends State<Diary> {
   }
 
   void save() {
+    freezeMonthRate();
     widget.prefs.setString(
       'denik2_diary',
       jsonEncode(records),
@@ -503,101 +525,55 @@ class _DiaryState extends State<Diary> {
 
   // NASTAVENI
 
-  void openSettings() {
+  Future<void> openSettings() async {
     FocusScope.of(context).unfocus();
-
-    showDialog(
-      context: context,
-      builder: (dialogContext) {
-        return StatefulBuilder(
-          builder: (context, dialogSetState) {
-            return AlertDialog(
-              title: const Text('Nastavení'),
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text(
-                      'Automatický výpočet hodin',
-                    ),
-                    subtitle: const Text(
-                      'Vypočítá hodiny podle '
-                      'začátku a konce směny.',
-                    ),
-                    value: autoHours,
-                    onChanged: (value) {
-                      setState(() {
-                        autoHours = value;
-
-                        if (value) {
-                          for (final key
-                              in records.keys.toList()) {
-                            final e =
-                                Map<String, dynamic>.from(
-                              records[key],
-                            );
-
-                            final hours =
-                                calculateHours(
-                              (e['from'] ?? '')
-                                  .toString(),
-                              (e['to'] ?? '')
-                                  .toString(),
-                            );
-
-                            if (hours != null) {
-                              e['h'] =
-                                  formatHours(hours);
-                              records[key] = e;
-                            }
-                          }
-                        }
-                      });
-
-                      dialogSetState(() {});
-
-                      widget.prefs.setBool(
-                        'denik2_autoHours',
-                        value,
-                      );
-
-                      save();
-                    },
-                  ),
-
-                  const SizedBox(height: 12),
-
-                  const Text(
-                    'Po vypnutí automatického '
-                    'výpočtu můžeš zadávat čas '
-                    'a počet hodin nezávisle.',
-                  ),
-
-                  const SizedBox(height: 12),
-
-                  const Text(
-                    'Čas se vybírá rolováním '
-                    'hodin a minut nebo pomocí '
-                    'klávesnice.',
-                  ),
-                ],
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () {
-                    Navigator.pop(dialogContext);
-                  },
-                  child: const Text('Hotovo'),
-                ),
-              ],
-            );
-          },
-        );
-      },
-    );
+    await showDialog<void>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,refresh){
+      Widget toggle(String label,String key,bool value) => SwitchListTile(title:Text(label),value:value,onChanged:(v) async { await preference(key,v); if(ctx.mounted) refresh((){}); });
+      return AlertDialog(title:const Text('Nastavení'),content:SizedBox(width:480,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+        const Text('Pracovní doba',style:TextStyle(fontWeight:FontWeight.bold)),
+        SwitchListTile(title:const Text('Automatický výpočet hodin'),subtitle:const Text('Nové úpravy časů automaticky vypočítají hodiny.'),value:autoHours,onChanged:(v) async {setState(()=>autoHours=v);await widget.prefs.setBool('denik2_autoHours',v);if(ctx.mounted) refresh((){});}),
+        toggle('Společný výběr času od–do','jointTime',jointTime),
+        toggle('Přesné minuty (jinak 00/30)','exactMinutes',exactMinutes),
+        toggle('Nabízet aktuální čas','offerNow',offerNow),
+        const Divider(),const Text('Finance',style:TextStyle(fontWeight:FontWeight.bold)),
+        toggle('Zobrazovat cestovní hodiny','showTravel',showTravel),
+        toggle('Zobrazovat bonusy','showBonus',showBonus),
+        toggle('Zobrazovat výdělek','showEarnings',showEarnings),
+        ListTile(title:const Text('Výchozí sazby pro nové měsíce'),subtitle:Text('${formatHours(defaultRate)} Kč/h • cesta ${formatHours(travelPercent)} %'),onTap:() async {
+          final result=await editFields('Výchozí sazby',{'rate':formatHours(defaultRate),'percent':formatHours(travelPercent)},{'rate':'Práce (Kč/h)','percent':'Cestovné (%)'},{'rate','percent'});
+          if(result!=null && parse(result['rate']!)!=null && parse(result['percent']!)!=null){
+            await widget.prefs.setString('denik2_defaultRate',result['rate']!);
+            await widget.prefs.setString('denik2_travelPercent',result['percent']!);
+            if(mounted)setState((){});if(ctx.mounted)refresh((){});
+          }
+        }),
+        const Divider(),const Text('Fakturace a data',style:TextStyle(fontWeight:FontWeight.bold)),
+        ListTile(title:const Text('Fakturační údaje'),leading:const Icon(Icons.receipt_long),onTap:() async {
+          final result=await editFields('Fakturační údaje',{'supplier':widget.prefs.getString('denik2_supplier')??'','customer':widget.prefs.getString('denik2_customer')??'','iban':widget.prefs.getString('denik2_iban')??''},{'supplier':'Dodavatel – jméno, adresa, IČO','customer':'Odběratel','iban':'IBAN'},{});
+          if(result!=null){for(final e in result.entries){await widget.prefs.setString('denik2_${e.key}',e.value);}}
+        }),
+        ListTile(title:const Text('Kopírovat zálohu'),leading:const Icon(Icons.download),onTap:backup),
+        ListTile(title:const Text('Obnovit zálohu'),leading:const Icon(Icons.upload),onTap:() {Navigator.pop(ctx);restore();}),
+      ]))),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Hotovo'))]);
+    }));
   }
 
+  Future<void> pickShift(int d) async {
+    final selected=prefix;
+    final e=entry(d);
+    final result=await showModalBottomSheet<List<String>>(context:context,isScrollControlled:true,showDragHandle:true,builder:(_)=>ShiftSheet(
+      from:parseTime((e['from']??'').toString())??420,
+      to:parseTime((e['to']??'').toString())??900,
+      exact:exactMinutes,offerNow:offerNow,
+    ));
+    if(result==null||!mounted||prefix!=selected)return;
+    setState((){
+      e['from']=result[0];e['to']=result[1];
+      if(autoHours)e['h']=result[0].isEmpty?'':formatHours(calculateHours(result[0],result[1])??0);
+      records[keyFor(d)]=e;
+    });
+    save();
+  }
   // VYBER CASU
 
   Future<void> pickTime(
@@ -605,6 +581,7 @@ class _DiaryState extends State<Diary> {
     String field,
   ) async {
     FocusScope.of(context).unfocus();
+    if(jointTime){await pickShift(d);return;}
 
     final selectedMonth = prefix;
     final e = entry(d);
@@ -858,7 +835,7 @@ class _DiaryState extends State<Diary> {
               ),
             ),
 
-            Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: Text('Cesta: ${formatHours(sumField('travel'))} h • Bonus: ${formatHours(sumField('bonus'))} Kč • Odhad: ${earnings.toStringAsFixed(2)} Kč')),
+            if (showEarnings || showTravel || showBonus) Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: Text('Cesta: ${formatHours(sumField('travel'))} h • Bonus: ${formatHours(sumField('bonus'))} Kč • Odhad: ${earnings.toStringAsFixed(2)} Kč')),
             // KOPIROVAT MESIC
 
             Padding(
@@ -1160,7 +1137,7 @@ class _DiaryState extends State<Diary> {
 
                         const SizedBox(width: 6),
 
-                        IconButton(tooltip: 'Cesta a bonus', onPressed: () => extras(d), icon: const Icon(Icons.more_vert), constraints: const BoxConstraints(minWidth: 32, minHeight: 40), padding: EdgeInsets.zero),
+                        if(showTravel || showBonus) IconButton(tooltip: 'Cesta a bonus', onPressed: () => extras(d), icon: const Icon(Icons.more_vert), constraints: const BoxConstraints(minWidth: 32, minHeight: 40), padding: EdgeInsets.zero),
                         // POZNAMKA
 
                         Expanded(
@@ -1484,5 +1461,49 @@ class _TimeWheelSheetState
         ),
       ),
     );
+  }
+}
+
+class ShiftSheet extends StatefulWidget {
+  final int from,to;
+  final bool exact,offerNow;
+  const ShiftSheet({super.key,required this.from,required this.to,required this.exact,required this.offerNow});
+  @override State<ShiftSheet> createState()=>_ShiftSheetState();
+}
+class _ShiftSheetState extends State<ShiftSheet>{
+  late int from=widget.from,to=widget.to;
+  bool keyboard=false;
+  late final TextEditingController fc=TextEditingController(text:fmt(from)),tc=TextEditingController(text:fmt(to));
+  String fmt(int n)=>'${(n~/60).toString().padLeft(2,'0')}:${(n%60).toString().padLeft(2,'0')}';
+  int? read(String s){final p=s.split(':');if(p.length!=2)return null;final h=int.tryParse(p[0]),m=int.tryParse(p[1]);return h==null||m==null||h<0||h>23||m<0||m>59?null:h*60+m;}
+  void change(bool start,int n){setState((){if(start){from=n;fc.text=fmt(n);}else{to=n;tc.text=fmt(n);}});}
+  @override void dispose(){fc.dispose();tc.dispose();super.dispose();}
+  Widget wheel(bool start){
+    final n=start?from:to;
+    final minutes=widget.exact?List<int>.generate(60,(i)=>i):[0,30,if(n%60!=0&&n%60!=30)n%60]..sort();
+    return Expanded(child:Column(children:[
+      Text(start?'Začátek směny':'Konec směny'),
+      Text(fmt(n),style:Theme.of(context).textTheme.headlineSmall),
+      if(keyboard) TextField(controller:start?fc:tc,keyboardType:TextInputType.datetime,onChanged:(_)=>setState((){}),decoration:const InputDecoration(hintText:'HH:MM'))
+      else SizedBox(height:150,child:Row(children:[
+        Expanded(child:CupertinoPicker(key:ValueKey('h-$start-$keyboard'),scrollController:FixedExtentScrollController(initialItem:n~/60),itemExtent:40,onSelectedItemChanged:(v)=>change(start,v*60+(start?from:to)%60),children:List.generate(24,(i)=>Center(child:Text(i.toString().padLeft(2,'0')))))),
+        Expanded(child:CupertinoPicker(key:ValueKey('m-$start-${minutes.length}'),scrollController:FixedExtentScrollController(initialItem:minutes.indexOf(n%60)),itemExtent:40,onSelectedItemChanged:(v)=>change(start,((start?from:to)~/60)*60+minutes[v]),children:minutes.map((i)=>Center(child:Text(i.toString().padLeft(2,'0')))).toList())),
+      ])),
+      if(widget.offerNow) TextButton(onPressed:(){final now=TimeOfDay.now();change(start,now.hour*60+now.minute);},child:const Text('Aktuální čas')),
+    ]));
+  }
+  @override Widget build(BuildContext context){
+    final a=keyboard?read(fc.text):from,b=keyboard?read(tc.text):to;
+    final valid=a!=null&&b!=null;
+    final length=valid?((b-a+1440)%1440)/60:0.0;
+    return SafeArea(child:Padding(padding:EdgeInsets.fromLTRB(16,0,16,16+MediaQuery.viewInsetsOf(context).bottom),child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
+      Row(children:[const Expanded(child:Text('Čas směny',style:TextStyle(fontSize:22,fontWeight:FontWeight.bold))),IconButton(tooltip:'Klávesnice / kolečka',icon:Icon(keyboard?Icons.schedule:Icons.keyboard),onPressed:(){if(keyboard){final x=read(fc.text),y=read(tc.text);if(x==null||y==null)return;from=x;to=y;}setState(()=>keyboard=!keyboard);})]),
+      Row(children:[wheel(true),const SizedBox(width:12),wheel(false)]),
+      const Divider(),
+      Text('Délka směny: ${length.toStringAsFixed(2).replaceAll('.',',')} h'),
+      if(valid&&b<a)const Text('Směna pokračuje přes půlnoc.'),
+      FilledButton(onPressed:valid?()=>Navigator.pop(context,[fmt(a),fmt(b)]):null,child:const Text('Potvrdit čas směny')),
+      TextButton(onPressed:()=>Navigator.pop(context,['','']),child:const Text('Vymazat oba časy')),
+    ]))));
   }
 }
