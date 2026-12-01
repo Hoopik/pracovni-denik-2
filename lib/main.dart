@@ -108,14 +108,40 @@ class _DiaryState extends State<Diary> {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Neplatná záloha nebo chyba při obnově.')));
     }
   }
-  Future<void> invoice() async {
+  List<Map<String,dynamic>> get invoiceHistory {
+    try {
+      return (jsonDecode(widget.prefs.getString('denik2_invoices') ?? '[]') as List).map((e) => Map<String,dynamic>.from(e as Map)).toList();
+    } catch (_) { return []; }
+  }
+  String nextInvoiceNumber() {
+    final p = '${month.year}${two(month.month)}';
+    final used = invoiceHistory.map((e) => e['number']).toSet();
+    int n = 1;
+    while (used.contains('$p${two(n)}')) { n++; }
+    return '$p${two(n)}';
+  }
+  Future<void> showInvoices() async {
+    final history = invoiceHistory.reversed.toList();
+    await showDialog<void>(context: context, builder: (ctx) => AlertDialog(
+      title: const Text('Historie faktur'),
+      content: SizedBox(width: 440, child: history.isEmpty ? const Text('Zatím žádné faktury.') : ListView(shrinkWrap:true, children: [
+        for (final item in history) ListTile(
+          title: Text('Faktura ${item['number']} – ${item['amount']} Kč'),
+          subtitle: Text('${item['customer']}\nVystaveno: ${item['issued']} • Splatnost: ${item['due']}'),
+          trailing: IconButton(tooltip:'Použít jako šablonu nové faktury', icon:const Icon(Icons.copy), onPressed: () { Navigator.pop(ctx); invoice(template:item); }),
+        )
+      ])),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Zavřít'))],
+    ));
+  }
+  Future<void> invoice({Map<String,dynamic>? template}) async {
     final result = await editFields('Faktura – neplátce DPH', {
-      'number':'${month.year}${two(month.month)}01',
+      'number':nextInvoiceNumber(),
       'supplier':widget.prefs.getString('denik2_supplier') ?? '',
-      'customer':'',
+      'customer':(template?['customer'] ?? widget.prefs.getString('denik2_customer') ?? '').toString(),
       'iban':widget.prefs.getString('denik2_iban') ?? '',
       'due':DateTime.now().add(const Duration(days:14)).toIso8601String().substring(0,10),
-      'description':'Práce a cestovné – ${month.month}/${month.year}',
+      'description':(template?['description'] ?? 'Práce a cestovné – ${month.month}/${month.year}').toString(),
       'amount':earnings.toStringAsFixed(2),
     }, {'number':'Číslo faktury','supplier':'Dodavatel – jméno, adresa, IČO','customer':'Odběratel – jméno, adresa, IČO','iban':'IBAN','due':'Splatnost (RRRR-MM-DD)','description':'Popis služby','amount':'Částka Kč'}, {'amount'});
     if (result == null || !mounted) return;
@@ -665,7 +691,7 @@ class _DiaryState extends State<Diary> {
           ),
         ),
         actions: [
-          PopupMenuButton<String>(onSelected: (v) { if (v == 'backup') { backup(); } else { restore(); } }, itemBuilder: (_) => const [PopupMenuItem(value:'backup',child:Text('Kopírovat zálohu')),PopupMenuItem(value:'restore',child:Text('Obnovit zálohu'))]),
+          PopupMenuButton<String>(onSelected: (v) { if (v == 'backup') { backup(); } else if (v == 'history') { showInvoices(); } else { restore(); } }, itemBuilder: (_) => const [PopupMenuItem(value:'history',child:Text('Historie faktur')),PopupMenuItem(value:'backup',child:Text('Kopírovat zálohu')),PopupMenuItem(value:'restore',child:Text('Obnovit zálohu'))]),
           IconButton(tooltip: 'Faktura', onPressed: invoice, icon: const Icon(Icons.receipt_long)),
           IconButton(tooltip: 'Finance', onPressed: finances, icon: const Icon(Icons.payments)),
           IconButton(
@@ -1393,6 +1419,11 @@ class _TimeWheelSheetState
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Zkontroluj povinné údaje, částku, datum a český IBAN.')));
       return;
     }
+    if (invoiceHistory.any((e) => e['number'] == result['number']!.trim())) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Toto číslo faktury již existuje.')));
+      return;
+    }
+    result['number'] = result['number']!.trim();
     try {
       final font = await PdfGoogleFonts.notoSansRegular();
       final bold = await PdfGoogleFonts.notoSansBold();
@@ -1421,6 +1452,10 @@ class _TimeWheelSheetState
       final bytes = await doc.save();
       await widget.prefs.setString('denik2_supplier',result['supplier']!);
       await widget.prefs.setString('denik2_iban',iban);
+      await widget.prefs.setString('denik2_customer',result['customer']!);
+      final history = invoiceHistory;
+      history.add({...result,'issued':now,'iban':iban});
+      await widget.prefs.setString('denik2_invoices',jsonEncode(history));
       await Printing.sharePdf(bytes:bytes,filename:'faktura-${result['number']!.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'),'_')}.pdf');
     } catch (_) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('PDF se nepodařilo vytvořit. Zkontroluj připojení k internetu.')));
