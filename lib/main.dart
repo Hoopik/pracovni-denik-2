@@ -1,4 +1,5 @@
 import 'package:pdf/widgets.dart' as pw;
+import 'package:pdf/pdf.dart';
 import 'package:printing/printing.dart';
 
 import 'dart:convert';
@@ -202,8 +203,8 @@ class _DiaryState extends State<Diary> {
     }
     return '${max+1}/$year';
   }
-  static const partyFields=['Name','Street','City','Zip','Country','Ico','Dic','Email'];
-  static const bankFields=['account','iban','swift'];
+  static const partyFields=['Name','Street','City','Zip','Country','Ico','Dic','Email','Phone'];
+  static const bankFields=['account','iban','swift','bank','issuer'];
   Map<String,String> invoiceDefaults({Map<String,dynamic>? template}){
     final result=<String,String>{};
     for(final prefix in ['supplier','customer']){
@@ -215,7 +216,7 @@ class _DiaryState extends State<Diary> {
         result['${prefix}Name']=(template?[prefix]??widget.prefs.getString('denik2_$prefix')??'').toString();
       }
     }
-    for(final key in bankFields){result[key]=widget.prefs.getString('denik2_$key')??'';}
+    for(final key in bankFields){result[key]=(template?[key]??widget.prefs.getString('denik2_$key')??'').toString();}
     return result;
   }
   String partyText(Map<String,String> data,String p){
@@ -251,21 +252,40 @@ class _DiaryState extends State<Diary> {
           title: Text('Faktura ${item['number']} – ${item['amount']} Kč'),
           subtitle: Text('${item['customer']}\nVystaveno: ${item['issued']} • Splatnost: ${item['due']}'),
           onTap: () async { try { await Printing.sharePdf(bytes:await invoicePdf(item),filename:'faktura.pdf'); } catch (_) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('PDF nelze otevřít.'))); } },
-          trailing: IconButton(tooltip:'Použít jako šablonu nové faktury', icon:const Icon(Icons.copy), onPressed: () { Navigator.pop(ctx); invoice(template:item); }),
+          trailing: PopupMenuButton<String>(tooltip:'Možnosti faktury',onSelected:(v){Navigator.pop(ctx);invoice(template:item,editing:v=='edit');},itemBuilder:(_)=>const [PopupMenuItem(value:'edit',child:Text('Upravit / nahradit')),PopupMenuItem(value:'copy',child:Text('Použít jako šablonu'))]),
         )
       ])),
       actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Zavřít'))],
     ));
   }
-  Future<void> invoice({Map<String,dynamic>? template}) async {
-    if(invalidTravel){
+  Future<void> invoice({Map<String,dynamic>? template,bool editing=false}) async {
+    if(invalidTravel&&!editing){
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Před vystavením faktury oprav cestovní hodiny přesahující délku směny.')));
       return;
     }
     final now=DateTime.now();
-    final number=nextInvoiceNumber();
-    final initial=<String,String>{...invoiceDefaults(template:template),'number':number,'vs':number.replaceAll(RegExp(r'[^0-9]'),''),'issued':now.toIso8601String().substring(0,10),'due':now.add(const Duration(days:14)).toIso8601String().substring(0,10),'description':'Práce a cestovné – ${month.month}/${month.year}','amount':earnings.toStringAsFixed(2)};
-    final result=await showDialog<Map<String,String>>(context:context,builder:(_)=>InvoiceEditor(initial:initial,prefs:widget.prefs));
+    final number=editing?(template?['number']??nextInvoiceNumber()).toString():nextInvoiceNumber();
+    final initial=<String,String>{...invoiceDefaults(template:template),'number':number,'vs':number.replaceAll(RegExp(r'[^0-9]'),''),'issued':now.toIso8601String().substring(0,10),'due':now.add(const Duration(days:14)).toIso8601String().substring(0,10),'description':'Práce a cestovné – ${month.month}/${month.year}','amount':earnings.toStringAsFixed(2),'period':'01.${two(month.month)}.${month.year} – ${two(days)}.${two(month.month)}.${month.year}'};
+    if(editing&&template!=null){initial['period']='';for(final key in ['number','vs','issued','due','description','amount','period']){if(template[key]!=null)initial[key]=template[key].toString();}}
+    Map<String,String>? draft;
+    while(mounted){
+      draft=await showDialog<Map<String,String>>(context:context,builder:(_)=>InvoiceEditor(initial:initial,prefs:widget.prefs));
+      if(draft==null||!mounted)return;
+      initial.addAll(draft);
+      final entered=draft['number']!.trim();
+      final matches=invoiceHistory.where((e)=>e['number'].toString()==entered).toList();
+      if(matches.isEmpty)break;
+      final old=matches.first;
+      final newAmount=draft['amount'];
+      final confirm=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+        title:Text('Nahradit fakturu $entered?'),
+        content:Text('Faktura s tímto číslem již existuje.\n\nPůvodní částka: ${old['amount']} Kč\nNová částka: $newAmount Kč\n\nPo potvrzení bude nahrazena v historii. Již stažené nebo odeslané PDF se nezmění.'),
+        actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Nenahrazovat')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Nahradit'))],
+      ));
+      if(!mounted)return;
+      if(confirm==true)break;
+    }
+    final result=draft;
     if(result==null||!mounted)return;
     final amount=parse(result['amount']!);
     var iban=result['iban']!.replaceAll(RegExp(r'\s+'),'').toUpperCase();
@@ -280,15 +300,13 @@ class _DiaryState extends State<Diary> {
     result['iban']=iban;result['swift']=swift;result['vs']=vs;
     result['supplier']=partyText(result,'supplier');result['customer']=partyText(result,'customer');
     result['number'] = result['number']!.trim();
-    if (invoiceHistory.any((e) => e['number'] == result['number'])) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Číslo faktury již existuje.')));
-      return;
-    }
     final item = <String,dynamic>{...result,'iban':iban,'amount':amount!.toStringAsFixed(2)};
     try {
       final bytes = await invoicePdf(item);
-      final history = invoiceHistory..add(item);
-      await widget.prefs.setString('denik2_invoices',jsonEncode(history));
+      final history=invoiceHistory;
+      final index=history.indexWhere((e)=>e['number'].toString()==item['number']);
+      if(index<0){history.add(item);}else{history[index]=item;}
+      if(!await widget.prefs.setString('denik2_invoices',jsonEncode(history)))throw StateError('Invoice save failed');
       await saveInvoiceDefaults(result);
       await Printing.sharePdf(bytes:bytes,filename:'faktura-${item['number'].toString().replaceAll(RegExp(r'[^a-zA-Z0-9_-]'),'_')}.pdf');
     } catch (_) {
@@ -306,22 +324,48 @@ class _DiaryState extends State<Diary> {
     final font = pw.Font.ttf(await rootBundle.load('assets/fonts/NotoSans-Regular.ttf'));
     final bold = pw.Font.ttf(await rootBundle.load('assets/fonts/NotoSans-Bold.ttf'));
     final doc = pw.Document();
-    final iban = item['iban'].toString();
-    final vs = (item['vs'] ?? item['number'].toString().replaceAll(RegExp(r'[^0-9]'),'')).toString();
-    final qr = 'SPD*1.0*ACC:$iban*AM:${item['amount']}*CC:CZK${vs.isNotEmpty && vs.length <= 10 ? '*X-VS:$vs' : ''}';
-    doc.addPage(pw.MultiPage(theme:pw.ThemeData.withFont(base:font,bold:bold),build: (_) => [
-      pw.Text('FAKTURA ${item['number']}',style:pw.TextStyle(fontSize:26,fontWeight:pw.FontWeight.bold)),
-      pw.SizedBox(height:20),pw.Text('Dodavatel'),pw.Text(item['supplier'].toString()),
-      pw.SizedBox(height:12),pw.Text('Odběratel'),pw.Text(item['customer'].toString()),
-      pw.SizedBox(height:16),pw.Text('Vystaveno: ${item['issued']}'),pw.Text('Splatnost: ${item['due']}'),
-      pw.Text('Neplátce DPH'),pw.Divider(),pw.Text(item['description'].toString()),
-      pw.SizedBox(height:12),pw.Text('Celkem k úhradě: ${item['amount']} Kč',style:pw.TextStyle(fontSize:18,fontWeight:pw.FontWeight.bold)),
-      if ((item['account']??'').toString().isNotEmpty) pw.Text("Číslo účtu: ${item['account']}"),
-      if ((item['swift']??'').toString().isNotEmpty) pw.Text("SWIFT/BIC: ${item['swift']}"),
-      if (vs.isNotEmpty) pw.Text('Variabilní symbol: $vs'),
-      if (iban.isNotEmpty) ...[pw.Text('IBAN: $iban'),pw.SizedBox(height:12),pw.BarcodeWidget(barcode:pw.Barcode.qrCode(),data:qr,width:120,height:120)],
+    const graphite=PdfColor.fromInt(0xff303944);
+    const pale=PdfColor.fromInt(0xffedf0f3);
+    const border=PdfColor.fromInt(0xffb8bfc7);
+    String v(String key)=>(item[key]??'').toString().trim();
+    String date(String key){final d=DateTime.tryParse(v(key));return d==null?v(key):'${two(d.day)}.${two(d.month)}.${d.year}';}
+    String money(String value){final parts=(parse(value)??0).toStringAsFixed(2).split('.');final whole=parts[0].replaceAllMapped(RegExp(r'\B(?=(\d{3})+(?!\d))'),(_)=>' ');return '$whole,${parts[1]} Kč';}
+    final amount=money(v('amount'));
+    final iban=v('iban').replaceAll(RegExp(r'\s+'),'');
+    final displayIban=iban.replaceAllMapped(RegExp(r'.{1,4}'),(m)=>'${m[0]} ').trim();
+    final vs=(item['vs']??v('number').replaceAll(RegExp(r'[^0-9]'),'')).toString();
+    final qr='SPD*1.0*ACC:$iban*AM:${(parse(v('amount'))??0).toStringAsFixed(2)}*CC:CZK${RegExp(r'^\d{1,10}$').hasMatch(vs)?'*X-VS:$vs':''}';
+    pw.Widget t(String value,{double size=10,bool strong=false,PdfColor? color})=>pw.Text(value,style:pw.TextStyle(fontSize:size,fontWeight:strong?pw.FontWeight.bold:pw.FontWeight.normal,color:color??graphite));
+    pw.Widget line(String label,String value,{bool strong=false})=>pw.Padding(padding:const pw.EdgeInsets.symmetric(vertical:3),child:pw.Row(crossAxisAlignment:pw.CrossAxisAlignment.start,children:[pw.Expanded(child:t(label,size:9)),pw.Expanded(child:pw.Align(alignment:pw.Alignment.centerRight,child:t(value,strong:strong)))]));
+    pw.Widget panel(String heading,List<pw.Widget> contents)=>pw.Container(decoration:pw.BoxDecoration(border:pw.Border.all(color:border,width:0.7),borderRadius:pw.BorderRadius.circular(4)),child:pw.Column(crossAxisAlignment:pw.CrossAxisAlignment.stretch,children:[
+      pw.Container(color:pale,padding:const pw.EdgeInsets.symmetric(horizontal:12,vertical:8),child:t(heading,size:11,strong:true)),
+      pw.Padding(padding:const pw.EdgeInsets.all(12),child:pw.Column(crossAxisAlignment:pw.CrossAxisAlignment.start,children:contents)),
     ]));
-    return doc.save();
+    List<pw.Widget> party(String p){
+      if(v('${p}Name').isEmpty)return [t(v(p))];
+      return [t(v('${p}Name'),size:13,strong:true),pw.SizedBox(height:5),
+        for(final x in [v('${p}Street'),[v('${p}Zip'),v('${p}City')].where((x)=>x.isNotEmpty).join(' '),v('${p}Country')])if(x.isNotEmpty)t(x),
+        pw.SizedBox(height:7),if(v('${p}Ico').isNotEmpty)t('IČO: ${v('${p}Ico')}'),if(v('${p}Dic').isNotEmpty)t('DIČ: ${v('${p}Dic')}'),
+      ];
+    }
+    doc.addPage(pw.MultiPage(pageFormat:PdfPageFormat.a4,margin:const pw.EdgeInsets.all(30),theme:pw.ThemeData.withFont(base:font,bold:bold),build:(_)=>[
+      pw.Container(decoration:pw.BoxDecoration(color:graphite,borderRadius:pw.BorderRadius.circular(4)),padding:const pw.EdgeInsets.all(16),child:pw.Row(mainAxisAlignment:pw.MainAxisAlignment.spaceBetween,children:[
+        pw.Expanded(child:pw.Column(crossAxisAlignment:pw.CrossAxisAlignment.start,children:[t('FAKTURA',size:24,strong:true,color:PdfColors.white),t('Doklad za poskytnuté služby',size:9,color:PdfColors.white)])),t(v('number'),size:21,strong:true,color:PdfColors.white),
+      ])),pw.SizedBox(height:15),
+      pw.Row(crossAxisAlignment:pw.CrossAxisAlignment.start,children:[
+        pw.Expanded(child:panel('DODAVATEL',[...party('supplier'),t('Nejsem plátce DPH',size:9),pw.SizedBox(height:9),pw.Divider(color:border),t('Platební údaje',size:11,strong:true),
+          line('Forma úhrady','Bankovní převod'),if(v('bank').isNotEmpty)line('Banka',v('bank')),if(v('account').isNotEmpty)line('Číslo účtu',v('account'),strong:true),if(v('swift').isNotEmpty)line('SWIFT / BIC',v('swift')),if(iban.isNotEmpty)...[pw.SizedBox(height:5),t('IBAN',size:9),t(displayIban,size:10,strong:true)],
+        ])),pw.SizedBox(width:12),
+        pw.Expanded(child:pw.Column(children:[panel('ÚDAJE FAKTURY',[line('Datum vystavení',date('issued')),line('Datum splatnosti',date('due'),strong:true),if(vs.isNotEmpty)line('Variabilní symbol',vs,strong:true),line('Měna','CZK')]),pw.SizedBox(height:12),panel('ODBĚRATEL',party('customer'))])),
+      ]),pw.SizedBox(height:16),
+      pw.Container(color:graphite,padding:const pw.EdgeInsets.all(11),child:pw.Row(children:[pw.Expanded(child:t('FAKTURUJI VÁM',strong:true,color:PdfColors.white)),t('CENA CELKEM',strong:true,color:PdfColors.white)])),
+      pw.Container(decoration:pw.BoxDecoration(border:pw.Border.all(color:border,width:0.7)),padding:const pw.EdgeInsets.all(12),child:pw.Row(crossAxisAlignment:pw.CrossAxisAlignment.start,children:[pw.Expanded(child:pw.Column(crossAxisAlignment:pw.CrossAxisAlignment.start,children:[t(v('description'),size:11),if(v('period').isNotEmpty)...[pw.SizedBox(height:9),t('Období: ${v('period')}',size:9)]])),pw.SizedBox(width:12),t(amount,size:11,strong:true)])),
+      pw.SizedBox(height:14),pw.Align(alignment:pw.Alignment.centerRight,child:pw.Container(width:295,decoration:pw.BoxDecoration(color:pale,border:pw.Border.all(color:graphite),borderRadius:pw.BorderRadius.circular(4)),padding:const pw.EdgeInsets.all(14),child:pw.Column(crossAxisAlignment:pw.CrossAxisAlignment.end,children:[t('CELKEM K ÚHRADĚ',size:11,strong:true),pw.SizedBox(height:5),t(amount,size:25,strong:true)]))),
+      pw.SizedBox(height:18),pw.Divider(color:border),
+      pw.Row(crossAxisAlignment:pw.CrossAxisAlignment.start,mainAxisAlignment:pw.MainAxisAlignment.spaceBetween,children:[pw.Expanded(child:pw.Column(crossAxisAlignment:pw.CrossAxisAlignment.start,children:[t('Vystavil',strong:true),t(v('issuer').isNotEmpty?v('issuer'):v('supplierName')),if(v('supplierPhone').isNotEmpty)t('Telefon: ${v('supplierPhone')}'),if(v('supplierEmail').isNotEmpty)t('E-mail: ${v('supplierEmail')}')])),
+        if(iban.isNotEmpty&&validIban(iban))pw.Column(children:[pw.Container(color:PdfColors.white,padding:const pw.EdgeInsets.all(10),child:pw.BarcodeWidget(barcode:pw.Barcode.qrCode(),data:qr,width:100,height:100)),t('QR PLATBA',size:9,strong:true)]),
+      ]),
+    ]));return doc.save();
   }
   Future<void> monthNotes() async {
     final key=financeKey;
@@ -1668,13 +1712,13 @@ class InvoiceEditor extends StatefulWidget {
 }
 class _InvoiceEditorState extends State<InvoiceEditor>{
   late final Map<String,TextEditingController> fields={for(final e in widget.initial.entries)e.key:TextEditingController(text:e.value)};
-  bool autoVs=true;
+  late bool autoVs=widget.initial['vs']==(widget.initial['number']??'').replaceAll(RegExp(r'[^0-9]'),'');
   bool catVisible=true;
   int catReset=0;
   @override void dispose(){for(final c in fields.values){c.dispose();}super.dispose();}
   Widget input(String key,String label,{String? hint,TextInputType? type,int lines=1,ValueChanged<String>? change})=>Padding(padding:const EdgeInsets.only(bottom:10),child:TextField(controller:fields[key],keyboardType:type,maxLines:lines,onChanged:change,decoration:InputDecoration(labelText:label,hintText:hint,border:const OutlineInputBorder())));
   Widget section(String title,List<Widget> children)=>Card(child:Padding(padding:const EdgeInsets.all(14),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[Text(title,style:Theme.of(context).textTheme.titleMedium),const SizedBox(height:12),...children])));
-  List<Widget> party(String p)=>[input('${p}Name','Jméno / název firmy'),input('${p}Street','Ulice a číslo popisné'),input('${p}City','Město'),input('${p}Zip','PSČ'),input('${p}Country','Stát'),input('${p}Ico','IČO'),input('${p}Dic','DIČ (nepovinné)'),input('${p}Email','E-mail (nepovinné)',type:TextInputType.emailAddress)];
+  List<Widget> party(String p)=>[input('${p}Name','Jméno / název firmy'),input('${p}Street','Ulice a číslo popisné'),input('${p}City','Město'),input('${p}Zip','PSČ'),input('${p}Country','Stát'),input('${p}Ico','IČO'),input('${p}Dic','DIČ (nepovinné)'),input('${p}Email','E-mail (nepovinné)',type:TextInputType.emailAddress),if(p=='supplier')input('${p}Phone','Telefon (nepovinné)',type:TextInputType.phone)];
   @override Widget build(BuildContext context)=>Dialog.fullscreen(child:Scaffold(
     appBar:AppBar(title:Text(widget.settingsOnly?'Fakturační údaje':'Nová faktura'),leading:IconButton(icon:const Icon(Icons.close),onPressed:()=>Navigator.pop(context)),actions:[
       IconButton(tooltip:catVisible?'Skrýt kočičáka':'Zobrazit kočičáka',icon:Icon(catVisible?Icons.pets:Icons.visibility_off),onPressed:()=>setState(()=>catVisible=!catVisible)),
@@ -1690,6 +1734,7 @@ class _InvoiceEditorState extends State<InvoiceEditor>{
       section('Dodavatel',party('supplier')),
       section('Odběratel',party('customer')),
       section('Platební údaje',[
+        input('bank','Název banky (nepovinné)'),
         input('account','Číslo účtu',hint:'123456789/0100'),
         input('iban','IBAN',hint:'CZ… (lze dopočítat z českého účtu)'),
         input('swift','SWIFT / BIC'),
@@ -1698,7 +1743,7 @@ class _InvoiceEditorState extends State<InvoiceEditor>{
           input('vs','Variabilní symbol (max. 10 číslic)',hint:'102026',type:TextInputType.number,change:(_){if(autoVs)setState(()=>autoVs=false);}),
         ],
       ]),
-      if(!widget.settingsOnly)section('Fakturovaná služba',[input('description','Popis služby',lines:3),input('amount','Celkem k úhradě (Kč)',type:const TextInputType.numberWithOptions(decimal:true))]),
+      if(!widget.settingsOnly)section('Fakturovaná služba',[input('description','Popis služby',lines:3),input('period','Fakturované období (nepovinné)'),input('issuer','Vystavil (nepovinné)'),input('amount','Celkem k úhradě (Kč)',type:const TextInputType.numberWithOptions(decimal:true))]),
       FilledButton.icon(onPressed:()=>Navigator.pop(context,{for(final e in fields.entries)e.key:e.value.text.trim()}),icon:const Icon(Icons.save),label:Text(widget.settingsOnly?'Uložit údaje':'Uložit fakturu a vytvořit PDF')),
       const SizedBox(height:20),
     ]))),if(catVisible)CatOverlay(key:ValueKey(catReset),prefs:widget.prefs)]))));
