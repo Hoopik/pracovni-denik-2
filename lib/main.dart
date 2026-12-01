@@ -747,29 +747,38 @@ class _DiaryState extends State<Diary> {
       appBar: AppBar(
         title: const Text(
           'Pracovní deník 2.0',
+          overflow: TextOverflow.ellipsis,
           style: TextStyle(
             fontSize: 20,
             fontWeight: FontWeight.bold,
           ),
         ),
         actions: [
-          PopupMenuButton<String>(onSelected: (v) { if (v == 'backup') { backup(); } else if (v == 'history') { showInvoices(); } else { restore(); } }, itemBuilder: (_) => const [PopupMenuItem(value:'history',child:Text('Historie faktur')),PopupMenuItem(value:'backup',child:Text('Kopírovat zálohu')),PopupMenuItem(value:'restore',child:Text('Obnovit zálohu'))]),
-          IconButton(tooltip: 'Faktura', onPressed: invoice, icon: const Icon(Icons.receipt_long)),
           IconButton(tooltip: 'Finance', onPressed: finances, icon: const Icon(Icons.payments)),
-          IconButton(
-            tooltip: 'Kopírovat měsíc',
-            onPressed: copyMonth,
-            icon: const Icon(Icons.copy_all),
-          ),
-          IconButton(
-            tooltip: 'Aktuální měsíc',
-            onPressed: currentMonth,
-            icon: const Icon(Icons.today),
-          ),
-          IconButton(
-            tooltip: 'Nastavení',
-            onPressed: openSettings,
-            icon: const Icon(Icons.settings),
+          PopupMenuButton<String>(
+            tooltip: 'Další funkce',
+            onSelected: (v) {
+              switch (v) {
+                case 'invoice': invoice(); break;
+                case 'history': showInvoices(); break;
+                case 'copy': copyMonth(); break;
+                case 'today': currentMonth(); break;
+                case 'backup': backup(); break;
+                case 'restore': restore(); break;
+                case 'settings': openSettings(); break;
+              }
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(value:'invoice',child:Text('Vystavit fakturu')),
+              PopupMenuItem(value:'history',child:Text('Historie faktur')),
+              PopupMenuItem(value:'copy',child:Text('Kopírovat měsíc')),
+              PopupMenuItem(value:'today',child:Text('Aktuální měsíc')),
+              PopupMenuDivider(),
+              PopupMenuItem(value:'backup',child:Text('Kopírovat zálohu')),
+              PopupMenuItem(value:'restore',child:Text('Obnovit zálohu')),
+              PopupMenuDivider(),
+              PopupMenuItem(value:'settings',child:Text('Nastavení')),
+            ],
           ),
         ],
       ),
