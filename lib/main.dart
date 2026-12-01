@@ -152,11 +152,53 @@ class _DiaryState extends State<Diary> {
     } catch (_) { return []; }
   }
   String nextInvoiceNumber() {
-    final p = '${month.year}${two(month.month)}';
-    final used = invoiceHistory.map((e) => e['number']).toSet();
-    int n = 1;
-    while (used.contains('$p${two(n)}')) { n++; }
-    return '$p${two(n)}';
+    final year=DateTime.now().year;
+    int max=0;
+    for(final item in invoiceHistory){
+      final p=item['number'].toString().split('/');
+      if(p.length==2 && p[1]=='$year'){final n=int.tryParse(p[0])??0;if(n>max)max=n;}
+    }
+    return '${max+1}/$year';
+  }
+  static const partyFields=['Name','Street','City','Zip','Country','Ico','Dic','Email'];
+  static const bankFields=['account','iban','swift'];
+  Map<String,String> invoiceDefaults({Map<String,dynamic>? template}){
+    final result=<String,String>{};
+    for(final prefix in ['supplier','customer']){
+      for(final suffix in partyFields){
+        final key='$prefix$suffix';
+        result[key]=(template?[key]??widget.prefs.getString('denik2_$key')??'').toString();
+      }
+      if(result['${prefix}Name']!.isEmpty){
+        result['${prefix}Name']=(template?[prefix]??widget.prefs.getString('denik2_$prefix')??'').toString();
+      }
+    }
+    for(final key in bankFields){result[key]=widget.prefs.getString('denik2_$key')??'';}
+    return result;
+  }
+  String partyText(Map<String,String> data,String p){
+    String v(String key)=>data['$p$key']?.trim()??'';
+    return [v('Name'),v('Street'),[v('Zip'),v('City')].where((x)=>x.isNotEmpty).join(' '),v('Country'),if(v('Ico').isNotEmpty)'IČO: ${v('Ico')}',if(v('Dic').isNotEmpty)'DIČ: ${v('Dic')}',v('Email')].where((x)=>x.isNotEmpty).join('\n');
+  }
+  Future<void> saveInvoiceDefaults(Map<String,String> result) async {
+    for(final p in ['supplier','customer']){
+      for(final suffix in partyFields){final key='$p$suffix';await widget.prefs.setString('denik2_$key',result[key]??'');}
+      await widget.prefs.setString('denik2_$p',partyText(result,p));
+    }
+    for(final key in bankFields){await widget.prefs.setString('denik2_$key',result[key]??'');}
+  }
+  Future<void> invoiceSettings() async {
+    final result=await showDialog<Map<String,String>>(context:context,builder:(_)=>InvoiceEditor(initial:invoiceDefaults(),settingsOnly:true));
+    if(result!=null)await saveInvoiceDefaults(result);
+  }
+  String? accountToIban(String raw){
+    final account=raw.replaceAll(RegExp(r'\s+'),'');
+    final m=RegExp(r'^(?:(\d{1,6})-)?(\d{1,10})/(\d{4})$').firstMatch(account);
+    if(m==null)return null;
+    final bban=m.group(3)!+(m.group(1)??'').padLeft(6,'0')+m.group(2)!.padLeft(10,'0');
+    int rem=0;
+    for(final c in (bban+'123500').split('')){rem=(rem*10+int.parse(c))%97;}
+    return 'CZ${(98-rem).toString().padLeft(2,'0')}$bban';
   }
   Future<void> showInvoices() async {
     final history = invoiceHistory.reversed.toList();
@@ -174,37 +216,35 @@ class _DiaryState extends State<Diary> {
     ));
   }
   Future<void> invoice({Map<String,dynamic>? template}) async {
-    final result = await editFields('Faktura – neplátce DPH', {
-      'number':nextInvoiceNumber(),
-      'supplier':widget.prefs.getString('denik2_supplier') ?? '',
-      'customer':(template?['customer'] ?? widget.prefs.getString('denik2_customer') ?? '').toString(),
-      'iban':widget.prefs.getString('denik2_iban') ?? '',
-      'due':DateTime.now().add(const Duration(days:14)).toIso8601String().substring(0,10),
-      'description':(template?['description'] ?? 'Práce a cestovné – ${month.month}/${month.year}').toString(),
-      'amount':earnings.toStringAsFixed(2),
-    }, {'number':'Číslo faktury','supplier':'Dodavatel – jméno, adresa, IČO','customer':'Odběratel – jméno, adresa, IČO','iban':'IBAN','due':'Splatnost (RRRR-MM-DD)','description':'Popis služby','amount':'Částka Kč'}, {'amount'});
-    if (result == null || !mounted) return;
-    final amount = parse(result['amount']!);
-    final iban = result['iban']!.replaceAll(RegExp(r'\s+'),'').toUpperCase();
-    if (amount == null || amount <= 0 || result['supplier']!.trim().isEmpty || result['customer']!.trim().isEmpty || result['number']!.trim().isEmpty || DateTime.tryParse(result['due']!) == null || (iban.isNotEmpty && !validIban(iban))) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Zkontroluj údaje faktury a IBAN.')));
-      return;
-    }
+    final now=DateTime.now();
+    final number=nextInvoiceNumber();
+    final initial=<String,String>{...invoiceDefaults(template:template),'number':number,'vs':number.replaceAll(RegExp(r'[^0-9]'),''),'issued':now.toIso8601String().substring(0,10),'due':now.add(const Duration(days:14)).toIso8601String().substring(0,10),'description':'Práce a cestovné – ${month.month}/${month.year}','amount':earnings.toStringAsFixed(2)};
+    final result=await showDialog<Map<String,String>>(context:context,builder:(_)=>InvoiceEditor(initial:initial));
+    if(result==null||!mounted)return;
+    final amount=parse(result['amount']!);
+    var iban=result['iban']!.replaceAll(RegExp(r'\s+'),'').toUpperCase();
+    final account=result['account']!.trim();
+    final swift=result['swift']!.replaceAll(RegExp(r'\s+'),'').toUpperCase();
+    final vs=result['vs']!.trim();
+    final derived=account.isEmpty?null:accountToIban(account);
+    if(iban.isEmpty&&derived!=null)iban=derived;
+    bool dateOk(String key){final v=result[key]!;final parsed=DateTime.tryParse(v);return parsed!=null&&parsed.toIso8601String().substring(0,10)==v;}
+    final invalid=amount==null||amount<=0||result['supplierName']!.trim().isEmpty||result['customerName']!.trim().isEmpty||result['number']!.trim().isEmpty||!dateOk('issued')||!dateOk('due')||(dateOk('issued')&&dateOk('due')&&result['due']!.compareTo(result['issued']!)<0)||(iban.isNotEmpty&&!validIban(iban))||(account.isNotEmpty&&(derived==null||derived!=iban))||(swift.isNotEmpty&&!RegExp(r'^[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?$').hasMatch(swift))||(vs.isNotEmpty&&!RegExp(r'^\d{1,10}$').hasMatch(vs));
+    if(invalid){ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Zkontroluj údaje, částku, data, účet, IBAN, SWIFT a variabilní symbol. Účet a IBAN musí souhlasit.')));return;}
+    result['iban']=iban;result['swift']=swift;result['vs']=vs;
+    result['supplier']=partyText(result,'supplier');result['customer']=partyText(result,'customer');
     result['number'] = result['number']!.trim();
     if (invoiceHistory.any((e) => e['number'] == result['number'])) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Číslo faktury již existuje.')));
       return;
     }
-    final now = DateTime.now().toIso8601String().substring(0,10);
-    final item = <String,dynamic>{...result,'issued':now,'iban':iban,'amount':amount.toStringAsFixed(2)};
+    final item = <String,dynamic>{...result,'iban':iban,'amount':amount!.toStringAsFixed(2)};
     try {
       final bytes = await invoicePdf(item);
       final history = invoiceHistory..add(item);
       await widget.prefs.setString('denik2_invoices',jsonEncode(history));
-      await widget.prefs.setString('denik2_supplier',result['supplier']!);
-      await widget.prefs.setString('denik2_customer',result['customer']!);
-      await widget.prefs.setString('denik2_iban',iban);
-      await Printing.sharePdf(bytes:bytes,filename:'faktura-${item['number']}.pdf');
+      await saveInvoiceDefaults(result);
+      await Printing.sharePdf(bytes:bytes,filename:'faktura-${item['number'].toString().replaceAll(RegExp(r'[^a-zA-Z0-9_-]'),'_')}.pdf');
     } catch (_) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Chyba při vytváření nebo sdílení PDF. Zkontroluj historii faktur.')));
     }
@@ -221,7 +261,7 @@ class _DiaryState extends State<Diary> {
     final bold = await PdfGoogleFonts.notoSansBold();
     final doc = pw.Document();
     final iban = item['iban'].toString();
-    final vs = item['number'].toString().replaceAll(RegExp(r'[^0-9]'),'');
+    final vs = (item['vs'] ?? item['number'].toString().replaceAll(RegExp(r'[^0-9]'),'')).toString();
     final qr = 'SPD*1.0*ACC:$iban*AM:${item['amount']}*CC:CZK${vs.isNotEmpty && vs.length <= 10 ? '*X-VS:$vs' : ''}';
     doc.addPage(pw.MultiPage(theme:pw.ThemeData.withFont(base:font,bold:bold),build: (_) => [
       pw.Text('FAKTURA ${item['number']}',style:pw.TextStyle(fontSize:26,fontWeight:pw.FontWeight.bold)),
@@ -230,6 +270,9 @@ class _DiaryState extends State<Diary> {
       pw.SizedBox(height:16),pw.Text('Vystaveno: ${item['issued']}'),pw.Text('Splatnost: ${item['due']}'),
       pw.Text('Neplátce DPH'),pw.Divider(),pw.Text(item['description'].toString()),
       pw.SizedBox(height:12),pw.Text('Celkem k úhradě: ${item['amount']} Kč',style:pw.TextStyle(fontSize:18,fontWeight:pw.FontWeight.bold)),
+      if ((item['account']??'').toString().isNotEmpty) pw.Text("Číslo účtu: ${item['account']}"),
+      if ((item['swift']??'').toString().isNotEmpty) pw.Text("SWIFT/BIC: ${item['swift']}"),
+      if (vs.isNotEmpty) pw.Text('Variabilní symbol: $vs'),
       if (iban.isNotEmpty) ...[pw.Text('IBAN: $iban'),pw.SizedBox(height:12),pw.BarcodeWidget(barcode:pw.Barcode.qrCode(),data:qr,width:120,height:120)],
     ]));
     return doc.save();
@@ -566,10 +609,7 @@ class _DiaryState extends State<Diary> {
           DropdownMenuItem(value:ThemeMode.dark,child:Text('Tmavý')),
         ],onChanged:(v) async {if(v==null)return;await widget.prefs.setString('denik2_theme',v.name);themePreference.value=v;if(ctx.mounted)refresh((){});}),
         const Divider(),const Text('Fakturace a data',style:TextStyle(fontWeight:FontWeight.bold)),
-        ListTile(title:const Text('Fakturační údaje'),leading:const Icon(Icons.receipt_long),onTap:() async {
-          final result=await editFields('Fakturační údaje',{'supplier':widget.prefs.getString('denik2_supplier')??'','customer':widget.prefs.getString('denik2_customer')??'','iban':widget.prefs.getString('denik2_iban')??''},{'supplier':'Dodavatel – jméno, adresa, IČO','customer':'Odběratel','iban':'IBAN'},{});
-          if(result!=null){for(final e in result.entries){await widget.prefs.setString('denik2_${e.key}',e.value);}}
-        }),
+        ListTile(title:const Text('Fakturační údaje'),leading:const Icon(Icons.receipt_long),onTap:invoiceSettings),
         const Divider(),
         ExpansionTile(title:const Text('Kočičí koutek :D'),leading:const Icon(Icons.pets),children:[Padding(padding:const EdgeInsets.all(12),child:ClipRRect(borderRadius:BorderRadius.circular(12),child:Image.asset('ahoklollmao-cat-jam.gif',width:112,height:112,fit:BoxFit.contain,semanticLabel:'Tančící kočka')))]),
         ListTile(title:const Text('Kopírovat zálohu'),leading:const Icon(Icons.download),onTap:backup),
@@ -1539,4 +1579,43 @@ class _MonthNotesState extends State<MonthNotes>{
   late final TextEditingController controller=TextEditingController(text:widget.initial);
   @override void dispose(){controller.dispose();super.dispose();}
   @override Widget build(BuildContext context)=>AlertDialog(title:const Text('Poznámkový blok měsíce'),content:SizedBox(width:560,child:TextField(controller:controller,minLines:8,maxLines:14,keyboardType:TextInputType.multiline,decoration:const InputDecoration(hintText:'Zakázky, úkoly, materiál, připomínky…',border:OutlineInputBorder()))),actions:[TextButton(onPressed:()=>Navigator.pop(context),child:const Text('Zrušit')),TextButton(onPressed:()=>Clipboard.setData(ClipboardData(text:controller.text)),child:const Text('Kopírovat')),FilledButton(onPressed:()=>Navigator.pop(context,controller.text),child:const Text('Uložit'))]);
+}
+
+class InvoiceEditor extends StatefulWidget {
+  final Map<String,String> initial;
+  final bool settingsOnly;
+  const InvoiceEditor({super.key,required this.initial,this.settingsOnly=false});
+  @override State<InvoiceEditor> createState()=>_InvoiceEditorState();
+}
+class _InvoiceEditorState extends State<InvoiceEditor>{
+  late final Map<String,TextEditingController> fields={for(final e in widget.initial.entries)e.key:TextEditingController(text:e.value)};
+  bool autoVs=true;
+  @override void dispose(){for(final c in fields.values){c.dispose();}super.dispose();}
+  Widget input(String key,String label,{String? hint,TextInputType? type,int lines=1,ValueChanged<String>? change})=>Padding(padding:const EdgeInsets.only(bottom:10),child:TextField(controller:fields[key],keyboardType:type,maxLines:lines,onChanged:change,decoration:InputDecoration(labelText:label,hintText:hint,border:const OutlineInputBorder())));
+  Widget section(String title,List<Widget> children)=>Card(child:Padding(padding:const EdgeInsets.all(14),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[Text(title,style:Theme.of(context).textTheme.titleMedium),const SizedBox(height:12),...children])));
+  List<Widget> party(String p)=>[input('${p}Name','Jméno / název firmy'),input('${p}Street','Ulice a číslo popisné'),input('${p}City','Město'),input('${p}Zip','PSČ'),input('${p}Country','Stát'),input('${p}Ico','IČO'),input('${p}Dic','DIČ (nepovinné)'),input('${p}Email','E-mail (nepovinné)',type:TextInputType.emailAddress)];
+  @override Widget build(BuildContext context)=>Dialog.fullscreen(child:Scaffold(
+    appBar:AppBar(title:Text(widget.settingsOnly?'Fakturační údaje':'Nová faktura'),leading:IconButton(icon:const Icon(Icons.close),onPressed:()=>Navigator.pop(context))),
+    body:SafeArea(child:Center(child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:800),child:ListView(padding:const EdgeInsets.all(12),children:[
+      if(!widget.settingsOnly)section('Údaje faktury',[
+        input('number','Číslo faktury',hint:'10/2026',change:(v){if(autoVs)fields['vs']!.text=v.replaceAll(RegExp(r'[^0-9]'),'');}),
+        input('issued','Datum vystavení',hint:'RRRR-MM-DD',type:TextInputType.datetime),
+        input('due','Datum splatnosti',hint:'RRRR-MM-DD',type:TextInputType.datetime),
+        const Text('Neplátce DPH'),
+      ]),
+      section('Dodavatel',party('supplier')),
+      section('Odběratel',party('customer')),
+      section('Platební údaje',[
+        input('account','Číslo účtu',hint:'123456789/0100'),
+        input('iban','IBAN',hint:'CZ… (lze dopočítat z českého účtu)'),
+        input('swift','SWIFT / BIC'),
+        if(!widget.settingsOnly)...[
+          SwitchListTile(title:const Text('Variabilní symbol podle čísla faktury'),value:autoVs,onChanged:(v)=>setState((){autoVs=v;if(v)fields['vs']!.text=fields['number']!.text.replaceAll(RegExp(r'[^0-9]'),'');})),
+          input('vs','Variabilní symbol (max. 10 číslic)',hint:'102026',type:TextInputType.number,change:(_){if(autoVs)setState(()=>autoVs=false);}),
+        ],
+      ]),
+      if(!widget.settingsOnly)section('Fakturovaná služba',[input('description','Popis služby',lines:3),input('amount','Celkem k úhradě (Kč)',type:const TextInputType.numberWithOptions(decimal:true))]),
+      FilledButton.icon(onPressed:()=>Navigator.pop(context,{for(final e in fields.entries)e.key:e.value.text.trim()}),icon:const Icon(Icons.save),label:Text(widget.settingsOnly?'Uložit údaje':'Uložit fakturu a vytvořit PDF')),
+      const SizedBox(height:20),
+    ]))))));
 }
