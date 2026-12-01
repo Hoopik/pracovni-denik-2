@@ -2,6 +2,7 @@ import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/services.dart';
@@ -87,6 +88,17 @@ class _DiaryState extends State<Diary> {
       if (decoded is! Map || decoded['format'] != 'denik2-v1' || decoded['data'] is! Map) throw FormatException();
       final data = Map<String, dynamic>.from(decoded['data']);
       for (final e in data.entries) {
+        if (e.key == 'denik2_autoHours' ? e.value is! bool : e.value is! String) throw FormatException();
+        if (e.key == 'denik2_diary') {
+          final map = jsonDecode(e.value as String);
+          if (map is! Map || map.values.any((v) => v is! Map)) throw FormatException();
+        }
+        if (e.key == 'denik2_invoices') {
+          final list = jsonDecode(e.value as String);
+          if (list is! List || list.any((v) => v is! Map)) throw FormatException();
+        }
+      }
+      for (final e in data.entries) {
         if (!e.key.startsWith('denik2_') || (e.value is! String && e.value is! bool)) throw FormatException();
         if (e.key == 'denik2_diary' || e.key.startsWith('denik2_finance_')) {
           if (e.value is! String || jsonDecode(e.value) is! Map) throw FormatException();
@@ -128,6 +140,7 @@ class _DiaryState extends State<Diary> {
         for (final item in history) ListTile(
           title: Text('Faktura ${item['number']} – ${item['amount']} Kč'),
           subtitle: Text('${item['customer']}\nVystaveno: ${item['issued']} • Splatnost: ${item['due']}'),
+          onTap: () async { try { await Printing.sharePdf(bytes:await invoicePdf(item),filename:'faktura.pdf'); } catch (_) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('PDF nelze otevřít.'))); } },
           trailing: IconButton(tooltip:'Použít jako šablonu nové faktury', icon:const Icon(Icons.copy), onPressed: () { Navigator.pop(ctx); invoice(template:item); }),
         )
       ])),
@@ -147,7 +160,55 @@ class _DiaryState extends State<Diary> {
     if (result == null || !mounted) return;
     final amount = parse(result['amount']!);
     final iban = result['iban']!.replaceAll(RegExp(r'\s+'),'').toUpperCase();
-    if (amount == null || amount <= 0 || result['supplier']!.trim().isEmpty || result['customer']!.trim().isEmpty || result['number']!.trim().isEmpty || DateTime.tryParse(result['due']!) == null || (iban.isNotEmpty && !RegExp(r'^CZ[0-9]{22}
+    if (amount == null || amount <= 0 || result['supplier']!.trim().isEmpty || result['customer']!.trim().isEmpty || result['number']!.trim().isEmpty || DateTime.tryParse(result['due']!) == null || (iban.isNotEmpty && !validIban(iban))) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Zkontroluj údaje faktury a IBAN.')));
+      return;
+    }
+    result['number'] = result['number']!.trim();
+    if (invoiceHistory.any((e) => e['number'] == result['number'])) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Číslo faktury již existuje.')));
+      return;
+    }
+    final now = DateTime.now().toIso8601String().substring(0,10);
+    final item = <String,dynamic>{...result,'issued':now,'iban':iban,'amount':amount.toStringAsFixed(2)};
+    try {
+      final bytes = await invoicePdf(item);
+      final history = invoiceHistory..add(item);
+      await widget.prefs.setString('denik2_invoices',jsonEncode(history));
+      await widget.prefs.setString('denik2_supplier',result['supplier']!);
+      await widget.prefs.setString('denik2_customer',result['customer']!);
+      await widget.prefs.setString('denik2_iban',iban);
+      await Printing.sharePdf(bytes:bytes,filename:'faktura-${item['number']}.pdf');
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Chyba při vytváření nebo sdílení PDF. Zkontroluj historii faktur.')));
+    }
+  }
+  bool validIban(String iban) {
+    if (!RegExp(r'^CZ[0-9]{22}$').hasMatch(iban)) return false;
+    final digits = iban.substring(4) + '1235' + iban.substring(2,4);
+    int remainder = 0;
+    for (final c in digits.split('')) { remainder = (remainder * 10 + int.parse(c)) % 97; }
+    return remainder == 1;
+  }
+  Future<Uint8List> invoicePdf(Map<String,dynamic> item) async {
+    final font = await PdfGoogleFonts.notoSansRegular();
+    final bold = await PdfGoogleFonts.notoSansBold();
+    final doc = pw.Document();
+    final iban = item['iban'].toString();
+    final vs = item['number'].toString().replaceAll(RegExp(r'[^0-9]'),'');
+    final qr = 'SPD*1.0*ACC:$iban*AM:${item['amount']}*CC:CZK${vs.isNotEmpty && vs.length <= 10 ? '*X-VS:$vs' : ''}';
+    doc.addPage(pw.MultiPage(theme:pw.ThemeData.withFont(base:font,bold:bold),build: (_) => [
+      pw.Text('FAKTURA ${item['number']}',style:pw.TextStyle(fontSize:26,fontWeight:pw.FontWeight.bold)),
+      pw.SizedBox(height:20),pw.Text('Dodavatel'),pw.Text(item['supplier'].toString()),
+      pw.SizedBox(height:12),pw.Text('Odběratel'),pw.Text(item['customer'].toString()),
+      pw.SizedBox(height:16),pw.Text('Vystaveno: ${item['issued']}'),pw.Text('Splatnost: ${item['due']}'),
+      pw.Text('Neplátce DPH'),pw.Divider(),pw.Text(item['description'].toString()),
+      pw.SizedBox(height:12),pw.Text('Celkem k úhradě: ${item['amount']} Kč',style:pw.TextStyle(fontSize:18,fontWeight:pw.FontWeight.bold)),
+      if (iban.isNotEmpty) ...[pw.Text('IBAN: $iban'),pw.SizedBox(height:12),pw.BarcodeWidget(barcode:pw.Barcode.qrCode(),data:qr,width:120,height:120)],
+    ]));
+    return doc.save();
+  }
+  Future<void> finances() async {
     final f = finance;
     final key = financeKey;
     final result = await editFields('Finance měsíce', {for (final k in ['rate','travelRate','note']) k: (f[k] ?? '').toString()}, {'rate':'Práce (Kč/h)','travelRate':'Cesta (Kč/h)','note':'Poznámka měsíce'}, {'rate','travelRate'});
