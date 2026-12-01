@@ -64,7 +64,7 @@ class _DiaryState extends State<Diary> {
   }
   Future<void> freezeMonthRate() async {
     if (widget.prefs.containsKey(financeKey)) return;
-    await widget.prefs.setString(financeKey,jsonEncode({'rate':formatHours(defaultRate),'travelRate':formatHours(defaultRate*travelPercent/100),'note':''}));
+    await widget.prefs.setString(financeKey,jsonEncode({'rate':formatHours(defaultRate),'travelRate':formatHours(defaultRate*travelPercent/100),'travelPercent':formatHours(travelPercent),'note':''}));
   }
 
   double sumField(String field) {
@@ -80,6 +80,8 @@ class _DiaryState extends State<Diary> {
     try { return {...defaults,...Map<String,dynamic>.from(jsonDecode(widget.prefs.getString(financeKey) ?? '{}'))}; }
     catch (_) { return defaults; }
   }
+  double get monthRate=>parse((finance['rate']??'').toString())??defaultRate;
+  double get monthTravelPercent=>parse((finance['travelPercent']??'').toString())??(monthRate>0?(parse((finance['travelRate']??'').toString())??0)*100/monthRate:travelPercent);
   double travelWithinShift(int d) {
     final e=entry(d);
     final hours=parse((e['h']??'').toString())??0;
@@ -308,12 +310,6 @@ class _DiaryState extends State<Diary> {
     if(result==null)return;
     await widget.prefs.setString(key,jsonEncode({...f,'note':result}));
     if(mounted)setState((){});
-  }
-  Future<void> finances() async {
-    final f = finance;
-    final key = financeKey;
-    final result = await editFields('Finance měsíce', {for (final k in ['rate','travelRate','note']) k: (f[k] ?? '').toString()}, {'rate':'Práce (Kč/h)','travelRate':'Cesta (Kč/h)','note':'Poznámka měsíce'}, {'rate','travelRate'});
-    if (result != null) { await widget.prefs.setString(key, jsonEncode(result)); if (mounted) setState(() {}); }
   }
   Future<void> editBonus(int d) async {
     final e=entry(d);
@@ -626,14 +622,23 @@ class _DiaryState extends State<Diary> {
         toggle('Zobrazovat cestovní hodiny','showTravel',showTravel),
         toggle('Zobrazovat bonusy','showBonus',showBonus),
         toggle('Zobrazovat výdělek','showEarnings',showEarnings),
-        ListTile(title:const Text('Výchozí sazby pro nové měsíce'),subtitle:Text('${formatHours(defaultRate)} Kč/h • cesta ${formatHours(travelPercent)} %'),onTap:() async {
-          final result=await editFields('Výchozí sazby',{'rate':formatHours(defaultRate),'percent':formatHours(travelPercent)},{'rate':'Práce (Kč/h)','percent':'Cestovné (%)'},{'rate','percent'});
-          if(result!=null && parse(result['rate']!)!=null && parse(result['percent']!)!=null){
-            await widget.prefs.setString('denik2_defaultRate',result['rate']!);
-            await widget.prefs.setString('denik2_travelPercent',result['percent']!);
-            if(mounted)setState((){});if(ctx.mounted)refresh((){});
+        ListTile(title:const Text('Hodinová sazba a cestovné'),subtitle:Text('${formatHours(monthRate)} Kč/h • cesta ${formatHours(monthTravelPercent)} %'),onTap:() async {
+          final key=financeKey;
+          final old=finance;
+          final result=await editFields('Sazby – ${months[month.month-1]} ${month.year}',{'rate':formatHours(monthRate),'percent':formatHours(monthTravelPercent)},{'rate':'Práce (Kč/h)','percent':'Cestovné (%)'},{'rate','percent'});
+          if(result==null)return;
+          final rate=parse(result['rate']!);
+          final percent=parse(result['percent']!);
+          if(rate==null||percent==null||percent>100){
+            if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Zadej platnou sazbu a cestovné od 0 do 100 %.')));
+            return;
           }
+          await widget.prefs.setString(key,jsonEncode({...old,'rate':formatHours(rate),'travelRate':formatHours(rate*percent/100),'travelPercent':formatHours(percent)}));
+          await widget.prefs.setString('denik2_defaultRate',formatHours(rate));
+          await widget.prefs.setString('denik2_travelPercent',formatHours(percent));
+          if(mounted)setState((){});if(ctx.mounted)refresh((){});
         }),
+        const Padding(padding:EdgeInsets.symmetric(horizontal:16),child:Text('Platí pro vybraný měsíc a jako výchozí sazba pro nové měsíce. Ostatní uložené měsíce se nemění.',style:TextStyle(fontSize:12))),
         const Divider(),const Text('Vzhled',style:TextStyle(fontWeight:FontWeight.bold)),
         DropdownButtonFormField<ThemeMode>(value:themePreference.value,decoration:const InputDecoration(labelText:'Barevný režim'),items:const [
           DropdownMenuItem(value:ThemeMode.system,child:Text('Podle systému')),
@@ -643,7 +648,6 @@ class _DiaryState extends State<Diary> {
         const Divider(),const Text('Fakturace a data',style:TextStyle(fontWeight:FontWeight.bold)),
         ListTile(title:const Text('Fakturační údaje'),leading:const Icon(Icons.receipt_long),onTap:invoiceSettings),
         const Divider(),
-        ExpansionTile(title:const Text('Kočičí koutek :D'),leading:const Icon(Icons.pets),children:[Padding(padding:const EdgeInsets.all(12),child:ClipRRect(borderRadius:BorderRadius.circular(12),child:Image.asset('ahoklollmao-cat-jam.gif',width:112,height:112,fit:BoxFit.contain,semanticLabel:'Tančící kočka')))]),
         ListTile(title:const Text('Kopírovat zálohu'),leading:const Icon(Icons.download),onTap:backup),
         ListTile(title:const Text('Obnovit zálohu'),leading:const Icon(Icons.upload),onTap:() {Navigator.pop(ctx);restore();}),
       ]))),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Hotovo'))]);
@@ -823,7 +827,6 @@ class _DiaryState extends State<Diary> {
           ),
         ),
         actions: [
-          IconButton(tooltip: 'Finance', onPressed: finances, icon: const Icon(Icons.payments)),
           PopupMenuButton<String>(
             tooltip: 'Další funkce',
             onSelected: (v) {
@@ -1648,7 +1651,7 @@ class _InvoiceEditorState extends State<InvoiceEditor>{
   Widget section(String title,List<Widget> children)=>Card(child:Padding(padding:const EdgeInsets.all(14),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[Text(title,style:Theme.of(context).textTheme.titleMedium),const SizedBox(height:12),...children])));
   List<Widget> party(String p)=>[input('${p}Name','Jméno / název firmy'),input('${p}Street','Ulice a číslo popisné'),input('${p}City','Město'),input('${p}Zip','PSČ'),input('${p}Country','Stát'),input('${p}Ico','IČO'),input('${p}Dic','DIČ (nepovinné)'),input('${p}Email','E-mail (nepovinné)',type:TextInputType.emailAddress)];
   @override Widget build(BuildContext context)=>Dialog.fullscreen(child:Scaffold(
-    appBar:AppBar(title:Text(widget.settingsOnly?'Fakturační údaje':'Nová faktura'),leading:IconButton(icon:const Icon(Icons.close),onPressed:()=>Navigator.pop(context))),
+    appBar:AppBar(title:Text(widget.settingsOnly?'Fakturační údaje':'Nová faktura'),leading:IconButton(icon:const Icon(Icons.close),onPressed:()=>Navigator.pop(context)),actions:[Padding(padding:const EdgeInsets.only(right:12,top:4,bottom:4),child:ClipRRect(borderRadius:BorderRadius.circular(8),child:Image.asset('ahoklollmao-cat-jam.gif',width:48,height:48,fit:BoxFit.contain,semanticLabel:'Tančící kočka')))]),
     body:SafeArea(child:Center(child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:800),child:ListView(padding:const EdgeInsets.all(12),children:[
       if(!widget.settingsOnly)section('Údaje faktury',[
         input('number','Číslo faktury',hint:'10/2026',change:(v){if(autoVs)fields['vs']!.text=v.replaceAll(RegExp(r'[^0-9]'),'');}),
