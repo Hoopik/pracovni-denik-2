@@ -8,11 +8,14 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+final themePreference = ValueNotifier<ThemeMode>(ThemeMode.system);
+ThemeMode readTheme(SharedPreferences p) => ThemeMode.values.firstWhere((v)=>v.name==p.getString('denik2_theme'),orElse:()=>ThemeMode.system);
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final prefs = await SharedPreferences.getInstance();
 
-  runApp(MaterialApp(
+  themePreference.value=readTheme(prefs);
+  runApp(ValueListenableBuilder<ThemeMode>(valueListenable:themePreference,builder:(context,mode,_)=>MaterialApp(
     debugShowCheckedModeBanner: false,
     title: 'Pracovní deník 2.0',
     theme: ThemeData(
@@ -25,9 +28,9 @@ Future<void> main() async {
       colorSchemeSeed: Colors.blue,
       brightness: Brightness.dark,
     ),
-    themeMode: ThemeMode.system,
+    themeMode: mode,
     home: Diary(prefs: prefs),
-  ));
+  )));
 }
 
 class Diary extends StatefulWidget {
@@ -133,6 +136,7 @@ class _DiaryState extends State<Diary> {
         else { await widget.prefs.setString(e.key,e.value as String); }
       }
       if (!mounted) return;
+      themePreference.value=readTheme(widget.prefs);
       setState(() {
         records = Map<String,dynamic>.from(jsonDecode(widget.prefs.getString('denik2_diary') ?? '{}'));
         autoHours = widget.prefs.getBool('denik2_autoHours') ?? true;
@@ -230,6 +234,14 @@ class _DiaryState extends State<Diary> {
     ]));
     return doc.save();
   }
+  Future<void> monthNotes() async {
+    final key=financeKey;
+    final f=finance;
+    final result=await showDialog<String>(context:context,builder:(_)=>MonthNotes(initial:(f['note']??'').toString()));
+    if(result==null)return;
+    await widget.prefs.setString(key,jsonEncode({...f,'note':result}));
+    if(mounted)setState((){});
+  }
   Future<void> finances() async {
     final f = finance;
     final key = financeKey;
@@ -239,8 +251,8 @@ class _DiaryState extends State<Diary> {
   Future<void> extras(int d) async {
     final e = entry(d);
     final selected = prefix;
-    final result = await editFields('Cesta a bonus', {for (final k in ['travel','bonus']) k: (e[k] ?? '').toString()}, {'travel':'Cestovní hodiny','bonus':'Bonus (Kč)'}, {'travel','bonus'});
-    if (result != null && mounted && prefix == selected) { update(d, 'travel', result['travel']!); update(d, 'bonus', result['bonus']!); }
+    final result = await editFields('Cesta a bonus', {for (final k in [if(showTravel)'travel',if(showBonus)'bonus']) k: (e[k] ?? '').toString()}, {'travel':'Cestovní hodiny','bonus':'Bonus (Kč)'}, {'travel','bonus'});
+    if (result != null && mounted && prefix == selected) { if(result.containsKey('travel'))update(d, 'travel', result['travel']!); if(result.containsKey('bonus'))update(d, 'bonus', result['bonus']!); }
   }
 
 
@@ -547,6 +559,12 @@ class _DiaryState extends State<Diary> {
             if(mounted)setState((){});if(ctx.mounted)refresh((){});
           }
         }),
+        const Divider(),const Text('Vzhled',style:TextStyle(fontWeight:FontWeight.bold)),
+        DropdownButtonFormField<ThemeMode>(value:themePreference.value,decoration:const InputDecoration(labelText:'Barevný režim'),items:const [
+          DropdownMenuItem(value:ThemeMode.system,child:Text('Podle systému')),
+          DropdownMenuItem(value:ThemeMode.light,child:Text('Světlý')),
+          DropdownMenuItem(value:ThemeMode.dark,child:Text('Tmavý')),
+        ],onChanged:(v) async {if(v==null)return;await widget.prefs.setString('denik2_theme',v.name);themePreference.value=v;if(ctx.mounted)refresh((){});}),
         const Divider(),const Text('Fakturace a data',style:TextStyle(fontWeight:FontWeight.bold)),
         ListTile(title:const Text('Fakturační údaje'),leading:const Icon(Icons.receipt_long),onTap:() async {
           final result=await editFields('Fakturační údaje',{'supplier':widget.prefs.getString('denik2_supplier')??'','customer':widget.prefs.getString('denik2_customer')??'','iban':widget.prefs.getString('denik2_iban')??''},{'supplier':'Dodavatel – jméno, adresa, IČO','customer':'Odběratel','iban':'IBAN'},{});
@@ -736,6 +754,7 @@ class _DiaryState extends State<Diary> {
             tooltip: 'Další funkce',
             onSelected: (v) {
               switch (v) {
+                case 'notes': monthNotes(); break;
                 case 'invoice': invoice(); break;
                 case 'history': showInvoices(); break;
                 case 'copy': copyMonth(); break;
@@ -746,6 +765,7 @@ class _DiaryState extends State<Diary> {
               }
             },
             itemBuilder: (_) => const [
+              PopupMenuItem(value:'notes',child:Text('Poznámky měsíce')),
               PopupMenuItem(value:'invoice',child:Text('Vystavit fakturu')),
               PopupMenuItem(value:'history',child:Text('Historie faktur')),
               PopupMenuItem(value:'copy',child:Text('Kopírovat měsíc')),
@@ -835,7 +855,7 @@ class _DiaryState extends State<Diary> {
               ),
             ),
 
-            if (showEarnings || showTravel || showBonus) Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: Text('Cesta: ${formatHours(sumField('travel'))} h • Bonus: ${formatHours(sumField('bonus'))} Kč • Odhad: ${earnings.toStringAsFixed(2)} Kč')),
+            if (showEarnings || showTravel || showBonus) Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: Text([if(showTravel) 'Cesta: ${formatHours(sumField('travel'))} h',if(showBonus) 'Bonus: ${formatHours(sumField('bonus'))} Kč',if(showEarnings) 'Odhad: ${earnings.toStringAsFixed(2)} Kč'].join(' • '))),
             // KOPIROVAT MESIC
 
             Padding(
@@ -1506,4 +1526,15 @@ class _ShiftSheetState extends State<ShiftSheet>{
       TextButton(onPressed:()=>Navigator.pop(context,['','']),child:const Text('Vymazat oba časy')),
     ]))));
   }
+}
+
+class MonthNotes extends StatefulWidget {
+  final String initial;
+  const MonthNotes({super.key,required this.initial});
+  @override State<MonthNotes> createState()=>_MonthNotesState();
+}
+class _MonthNotesState extends State<MonthNotes>{
+  late final TextEditingController controller=TextEditingController(text:widget.initial);
+  @override void dispose(){controller.dispose();super.dispose();}
+  @override Widget build(BuildContext context)=>AlertDialog(title:const Text('Poznámkový blok měsíce'),content:SizedBox(width:560,child:TextField(controller:controller,minLines:8,maxLines:14,keyboardType:TextInputType.multiline,decoration:const InputDecoration(hintText:'Zakázky, úkoly, materiál, připomínky…',border:OutlineInputBorder()))),actions:[TextButton(onPressed:()=>Navigator.pop(context),child:const Text('Zrušit')),TextButton(onPressed:()=>Clipboard.setData(ClipboardData(text:controller.text)),child:const Text('Kopírovat')),FilledButton(onPressed:()=>Navigator.pop(context,controller.text),child:const Text('Uložit'))]);
 }
